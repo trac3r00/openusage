@@ -16,6 +16,7 @@ struct CursorUsageClient: Sendable {
     static let stripeURL = URL(string: "https://cursor.com/api/auth/stripe")!
     static let profileURL = URL(string: "https://cursor.com/api/auth/me")!
     static let usageEventsURL = URL(string: "https://cursor.com/api/dashboard/get-filtered-usage-events")!
+    static let usageStatusURL = URL(string: "https://cursor.com/api/dashboard/v2/usage-status?scope=user")!
     static let clientID = "KbZUR41cY7W6zRSdpSUJ7I7mLYBKOCmB"
 
     var http: any HTTPClient
@@ -72,6 +73,18 @@ struct CursorUsageClient: Sendable {
 
     func fetchProfile(accessToken: String) async throws -> HTTPResponse? {
         try await sessionGet(Self.profileURL, accessToken: accessToken)
+    }
+
+    /// The X Subscription's weekly included pool and how much of it each product used. Only accounts whose
+    /// Cursor, Grok and X plans are merged report the per-product split.
+    func fetchUsageStatus(accessToken: String) async throws -> HTTPResponse? {
+        guard let session = Self.session(from: accessToken) else { return nil }
+        return try await http.send(HTTPRequest(
+            method: "GET",
+            url: Self.usageStatusURL,
+            headers: ["Cookie": "WorkosCursorSessionToken=\(session.sessionToken)", "Origin": "https://cursor.com"],
+            timeout: 10
+        ))
     }
 
     /// One page of the usage events between `start` and `end`, both inclusive, as the account's Usage page lists them.
