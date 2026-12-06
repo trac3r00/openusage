@@ -65,8 +65,13 @@ extension AccountProviderRuntime {
             }
         }
 
-        if let grokBot = await optionalJSON("Grok Bot usage", { try await client.fetchGrokBotUsage(accessToken: accessToken) }),
-           let line = CursorUsageMapper.mapGrokBotUsage(grokBot) {
+        let status = await optionalJSON("usage status") { try await client.fetchUsageStatus(accessToken: accessToken) }
+        if let shares = CursorUsageMapper.mapPoolUsageByProduct(status) {
+            // A merged X Subscription reports one pool; its Cursor Models and Grok Bot meters only repeat it.
+            mapped.lines.removeAll { $0.label == "Cursor Models" || $0.label == "Grok Bot usage" }
+            mapped.lines.append(contentsOf: shares)
+        } else if let grokBot = await optionalJSON("Grok Bot usage", { try await client.fetchGrokBotUsage(accessToken: accessToken) }),
+                  let line = CursorUsageMapper.mapGrokBotUsage(grokBot) {
             mapped.lines.append(line)
         }
         mapped.history = await history

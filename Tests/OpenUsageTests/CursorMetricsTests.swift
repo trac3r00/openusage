@@ -64,7 +64,8 @@ final class CursorMetricsTests: XCTestCase {
         planName: String,
         summary: String? = nil,
         requests: String? = nil,
-        events: String? = nil
+        events: String? = nil,
+        usageStatus: String? = nil
     ) async throws -> (plan: String?, data: [String: WidgetData], paths: [String]) {
         let account = Account(kind: .cursor, label: "Cursor")
         let vault = InMemoryCredentialVault()
@@ -80,6 +81,7 @@ final class CursorMetricsTests: XCTestCase {
             case CursorUsageClient.usageSummaryURL.path: summary
             case CursorUsageClient.restUsageURL.path: requests
             case CursorUsageClient.usageEventsURL.path: events
+            case CursorUsageClient.usageStatusURL.path: usageStatus
             default: nil
             }
             guard let body else { return HTTPResponse(statusCode: 404, headers: [:], body: Data()) }
@@ -102,9 +104,28 @@ final class CursorMetricsTests: XCTestCase {
         let account = Account(kind: .cursor, label: "Cursor")
         let runtime = AccountProviderRuntime(account: account, vault: InMemoryCredentialVault())
         XCTAssertEqual(runtime.widgetDescriptors.map(\.sample.title), [
-            "Total Usage", "Cursor Models", "Other Models", "Extra Usage", "Grok Bot", "Requests", "Credits",
-            "Today", "Yesterday", "Last 30 Days"
+            "Total Usage", "Cursor Models", "Other Models", "Extra Usage", "Grok Bot", "Grok", "Grok Build",
+            "Requests", "Credits", "Today", "Yesterday", "Last 30 Days"
         ])
+    }
+
+    /// A merged X Subscription has one weekly pool; Cursor Models and the Sand meter only repeat its total.
+    /// The usage status splits the pool by product, and every product shows even when it used nothing.
+    func testAMergedXSubscriptionSplitsThePoolByProduct() async throws {
+        let status = #"""
+        {"weeklyIncludedUsage":{"usedCents":2613,"budgetCents":4615,"periodStart":"2026-12-04T04:41:39.956Z",
+         "resetsAt":"2026-12-11T04:41:39.956Z"},
+         "weeklyIncludedUsageByProduct":[{"product":"cursor","cents":1542},{"product":"grok-bot","cents":1071},
+                                         {"product":"grok-build","cents":0}]}
+        """#
+        let (_, data, paths) = try await refresh(usage: Self.individualUsage, planName: "Premium", usageStatus: status)
+
+        XCTAssertEqual(try XCTUnwrap(data["Cursor Models"]?.used), 1542.0 / 4615 * 100, accuracy: 0.001)
+        XCTAssertEqual(try XCTUnwrap(data["Grok Bot"]?.used), 1071.0 / 4615 * 100, accuracy: 0.001)
+        XCTAssertEqual(data["Grok"]?.used, 0)
+        XCTAssertEqual(data["Grok Build"]?.used, 0)
+        XCTAssertEqual(data["Grok Bot"]?.resetsAt, OpenUsageISO8601.date(from: "2026-12-11T04:41:39.956Z"))
+        XCTAssertFalse(paths.contains(CursorUsageClient.grokBotUsageURL.path), "the Sand meter is the pool total here")
     }
 
     func testAnIndividualSeatShowsUsagePoolsExtraUsageGrokBotAndCredits() async throws {
@@ -213,9 +234,10 @@ final class CursorMetricsTests: XCTestCase {
             summary: Self.enterpriseSummary, requests: Self.requestUsage
         )
         let runtime = AccountProviderRuntime(account: Account(kind: .cursor, label: "Cursor"), vault: InMemoryCredentialVault())
+        // Grok and Grok Build exist only on merged X Subscriptions; testAMergedXSubscriptionSplitsThePoolByProduct covers them.
         XCTAssertEqual(
             Set(individual.data.keys).union(enterprise.data.keys),
-            Set(runtime.widgetDescriptors.map(\.sample.title))
+            Set(runtime.widgetDescriptors.map(\.sample.title)).subtracting(["Grok", "Grok Build"])
         )
     }
 }

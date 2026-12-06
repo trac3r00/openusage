@@ -54,6 +54,10 @@ extension AccountProviderRuntime {
                     .exportingLimit("onDemand", unit: "usd", source: .progressOrValue(kind: .dollars)),
                 .percent(key: "grokBot", provider: provider, title: "Grok Bot", metricLabel: "Grok Bot usage")
                     .exportingLimit("grokBot", unit: "percent"),
+                .percent(key: "grok", provider: provider, title: "Grok", metricLabel: "Grok usage")
+                    .exportingLimit("grokUsage", unit: "percent"),
+                .percent(key: "grokBuild", provider: provider, title: "Grok Build", metricLabel: "Grok Build usage")
+                    .exportingLimit("grokBuildUsage", unit: "percent"),
                 .boundedCount(key: "requests", provider: provider, title: "Requests", limit: 500,
                               periodDurationMs: CursorUsageMapper.billingPeriodMs)
                     .exportingLimit("requests", unit: "requests"),

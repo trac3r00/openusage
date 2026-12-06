@@ -66,6 +66,42 @@ enum CursorUsageMapper {
         return .percent("Grok Bot usage", ProviderParse.clampPercent(percent), resetsAt: reset, periodMs: periodDurationMs)
     }
 
+    /// The share of the X Subscription's weekly included pool each product used, keyed by its usage-status
+    /// product id. Every product is shown, at 0% when it has not drawn on the pool yet. Nil when the account
+    /// reports no per-product split, which means its plans are not merged.
+    static let poolProducts: [(product: String, label: String)] = [
+        ("cursor", "Cursor Models"),
+        ("grok-bot", "Grok Bot usage"),
+        ("grok", "Grok usage"),
+        ("grok-build", "Grok Build usage")
+    ]
+
+    static func mapPoolUsageByProduct(_ status: [String: Any]?) -> [MetricLine]? {
+        guard let weekly = status?["weeklyIncludedUsage"] as? [String: Any],
+              let budgetCents = ProviderParse.number(weekly["budgetCents"]),
+              budgetCents > 0,
+              let products = status?["weeklyIncludedUsageByProduct"] as? [[String: Any]]
+        else { return nil }
+        var centsByProduct: [String: Double] = [:]
+        for entry in products {
+            guard let product = (entry["product"] as? String)?.lowercased(),
+                  let cents = ProviderParse.number(entry["cents"])
+            else { continue }
+            centsByProduct[product, default: 0] += cents
+        }
+        let resetsAt = (weekly["resetsAt"] as? String).flatMap(OpenUsageISO8601.date(from:))
+        let start = (weekly["periodStart"] as? String).flatMap(OpenUsageISO8601.date(from:))
+        let periodMs = if let start, let resetsAt, resetsAt > start {
+            Int(resetsAt.timeIntervalSince(start) * 1000)
+        } else {
+            MetricPeriod.weekMs
+        }
+        return poolProducts.map { product, label in
+            let percent = ProviderParse.clampPercent((centsByProduct[product] ?? 0) / budgetCents * 100)
+            return .percent(label, percent, resetsAt: resetsAt, periodMs: periodMs)
+        }
+    }
+
     static func mapUsage(
         usage: [String: Any],
         planName: String?,
