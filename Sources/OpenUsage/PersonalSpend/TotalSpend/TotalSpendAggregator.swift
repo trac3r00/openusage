@@ -73,14 +73,18 @@ enum TotalSpendAggregator {
         let dayKeys = Set(UsageHistory.dayStarts(offsets, now: now, calendar: calendar)
             .map { DailyUsageAccumulator.dayKey(from: $0, calendar: calendar) })
         let days = scan.series.daily.filter { dayKeys.contains($0.date) }
-        let dollars = days.reduce(0) { $0 + max($1.costUSD ?? 0, 0) }
+        let dollars = days.reduce(0.0) { acc, day in
+            guard let cost = day.costUSD, cost.isFinite, cost > 0 else { return acc }
+            return acc + cost
+        }
         let tokens = Double(days.reduce(0) { $0 + max($1.totalTokens, 0) })
         guard dollars > 0 || tokens > 0 else { return nil }
 
         var models = ModelMerger()
         for day in scan.modelUsage?.daily ?? [] where dayKeys.contains(day.date) {
             for model in day.models {
-                models.add(TotalSpendModel(name: model.model, dollars: model.costUSD, tokens: Double(model.totalTokens)))
+                let safeDollars = model.costUSD.flatMap { $0.isFinite && $0 >= 0 ? $0 : nil }
+                models.add(TotalSpendModel(name: model.model, dollars: safeDollars, tokens: Double(max(model.totalTokens, 0))))
             }
         }
         return TotalSpendSlice(id: "\(kind.rawValue).local", kind: kind, amountUSD: dollars, tokenCount: tokens,
@@ -178,13 +182,15 @@ enum TotalSpendAggregator {
         mutating func add(_ model: TotalSpendModel, once: Bool = false) {
             guard model.name != UsageBreakdownOther.name, !model.name.isEmpty else { return }
             if once, !seenInSource.insert(model.name).inserted { return }
+            let cleanDollars = model.dollars.flatMap { $0.isFinite && $0 >= 0 ? $0 : nil }
+            let cleanTokens = model.tokens.flatMap { $0.isFinite && $0 >= 0 ? $0 : nil }
             guard var existing = merged[model.name] else {
-                merged[model.name] = model
+                merged[model.name] = TotalSpendModel(name: model.name, dollars: cleanDollars, tokens: cleanTokens)
                 order.append(model.name)
                 return
             }
-            existing.dollars = Self.sum(existing.dollars, model.dollars)
-            existing.tokens = Self.sum(existing.tokens, model.tokens)
+            existing.dollars = Self.sum(existing.dollars, cleanDollars)
+            existing.tokens = Self.sum(existing.tokens, cleanTokens)
             merged[model.name] = existing
         }
 

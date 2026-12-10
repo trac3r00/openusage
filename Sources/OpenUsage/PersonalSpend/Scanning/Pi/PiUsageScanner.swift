@@ -42,6 +42,27 @@ actor PiUsageScanner {
         cardID: String, daysBack: Int = 30, now: Date = Date(), pricing: ModelPricing,
         estimateCost: CostEstimator? = nil
     ) async -> LogUsageScan? {
+        guard let deduped = await loadDedupedEntries(daysBack: daysBack, now: now) else { return nil }
+        let since = JSONLScanning.sinceDate(daysBack: daysBack, now: now)
+        return Self.aggregate(
+            entries: deduped, cardID: cardID, since: since, pricing: pricing,
+            estimateCost: estimateCost
+        )
+    }
+
+    func scanAll(
+        cardIDs: Set<String>, daysBack: Int = 30, now: Date = Date(), pricing: ModelPricing
+    ) async -> [String: LogUsageScan] {
+        guard !cardIDs.isEmpty, let deduped = await loadDedupedEntries(daysBack: daysBack, now: now) else { return [:] }
+        let since = JSONLScanning.sinceDate(daysBack: daysBack, now: now)
+        var result: [String: LogUsageScan] = [:]
+        for cardID in cardIDs {
+            result[cardID] = Self.aggregate(entries: deduped, cardID: cardID, since: since, pricing: pricing)
+        }
+        return result
+    }
+
+    private func loadDedupedEntries(daysBack: Int, now: Date) async -> [Entry]? {
         let directories = PiPaths.sessionsDirectories(environment: environment, homeDirectory: homeDirectory())
         let since = JSONLScanning.sinceDate(daysBack: daysBack, now: now)
         let cacheIdentity = directories.map { $0.resolvingSymlinksInPath().path }.joined(separator: "\n")
@@ -63,10 +84,7 @@ actor PiUsageScanner {
             cacheIdentity: cacheIdentity,
             parse: Self.parseFile
         ), !Task.isCancelled else { return nil }
-        return Self.aggregate(
-            entries: Self.dedup(entries), cardID: cardID, since: since, pricing: pricing,
-            estimateCost: estimateCost
-        )
+        return Self.dedup(entries)
     }
 
     static func parseFile(_ data: Data) -> [Entry] {

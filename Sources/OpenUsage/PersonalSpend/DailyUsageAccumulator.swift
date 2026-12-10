@@ -17,16 +17,28 @@ struct DailyUsageAccumulator {
     private var modelsByDay: [String: [String: ModelAccumulator]] = [:]
     private var fallbackPricingModelsByDay: [String: Set<String>] = [:]
 
-    /// Local calendar day as `yyyy-MM-dd`. The single day-key contract shared by the accumulator,
-    /// `SpendTileMapper`, and the Cursor usage-history aggregation. `calendar` is injectable for tests; production
-    /// uses `.current`.
     static func dayKey(from date: Date, calendar: Calendar = .current) -> String {
         let components = calendar.dateComponents([.year, .month, .day], from: date)
-        return String(format: "%04d-%02d-%02d", components.year ?? 0, components.month ?? 0, components.day ?? 0)
+        let y = max(0, min(9999, components.year ?? 0))
+        let m = max(0, min(99, components.month ?? 0))
+        let d = max(0, min(99, components.day ?? 0))
+        var bytes: [UInt8] = [
+            UInt8(48 + (y / 1000) % 10),
+            UInt8(48 + (y / 100) % 10),
+            UInt8(48 + (y / 10) % 10),
+            UInt8(48 + y % 10),
+            45,
+            UInt8(48 + m / 10),
+            UInt8(48 + m % 10),
+            45,
+            UInt8(48 + d / 10),
+            UInt8(48 + d % 10)
+        ]
+        return String(decoding: bytes, as: UTF8.self)
     }
 
-    /// Add a priced row's tokens + cost, attributed to `model` on `day`.
     mutating func add(day: String, tokens: Int, cost: Double, model: String, fallbackPricingModel: String? = nil) {
+        guard !day.isEmpty, cost.isFinite, cost >= 0, tokens >= 0 else { return }
         tokensByDay[day, default: 0] += tokens
         costByDay[day, default: 0] += cost
         modelsByDay[day, default: [:]][model, default: ModelAccumulator()].add(tokens: tokens, costUSD: cost)
@@ -46,13 +58,17 @@ struct DailyUsageAccumulator {
             for (day, models) in scan.fallbackPricingModelsByDay ?? [:] {
                 accumulator.fallbackPricingModelsByDay[day, default: []].formUnion(models)
             }
+            var modelDays: Set<String> = []
             for day in scan.modelUsage?.daily ?? [] {
                 for model in day.models {
-                    // Skip cost-unknown entries rather than treating nil as $0 — their unknown-model
-                    // metadata is already carried through via unknownModelsByDay below.
-                    guard let cost = model.costUSD else { continue }
+                    guard let cost = model.costUSD, cost.isFinite, cost >= 0, model.totalTokens >= 0 else { continue }
+                    modelDays.insert(day.date)
                     accumulator.add(day: day.date, tokens: model.totalTokens, cost: cost, model: model.model)
                 }
+            }
+            for day in scan.series.daily where !modelDays.contains(day.date) {
+                guard let cost = day.costUSD, cost.isFinite, cost >= 0, day.totalTokens >= 0 else { continue }
+                accumulator.add(day: day.date, tokens: day.totalTokens, cost: cost, model: ModelUsageEntry.unattributedModelName)
             }
             for (day, models) in scan.unknownModelsByDay {
                 for model in models {
