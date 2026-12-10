@@ -88,7 +88,7 @@ enum MultiHostSyncSettings {
               !host.isEmpty
         else { return nil }
         let scheme = (components.scheme ?? "http").lowercased()
-        guard scheme == "http" || scheme == "https" else { return nil }
+        guard scheme == "http" || scheme == "https" || scheme == "ssh" else { return nil }
         let port = components.port ?? Int(defaultPort)
         guard port > 0 && port <= Int(UInt16.max) else { return nil }
         components.scheme = scheme
@@ -101,8 +101,18 @@ enum MultiHostSyncSettings {
     }
 
     static func spendURL(for normalizedEndpoint: String) -> URL? {
-        guard let base = URL(string: normalizedEndpoint) else { return nil }
+        guard let base = URL(string: normalizedEndpoint), base.scheme == "http" || base.scheme == "https" else { return nil }
         return base.appendingPathComponent("v1").appendingPathComponent("spend")
+    }
+
+    static func sshTarget(for normalizedEndpoint: String) -> (target: String, port: Int)? {
+        guard let components = URLComponents(string: normalizedEndpoint),
+              components.scheme == "ssh",
+              let host = components.host, !host.isEmpty
+        else { return nil }
+        let port = components.port ?? Int(defaultPort)
+        let target = components.user.map { "\($0)@\(host)" } ?? host
+        return (target, port)
     }
 
     static func hostID(in defaults: UserDefaults = .standard) -> String {
@@ -115,7 +125,14 @@ enum MultiHostSyncSettings {
     }
 
     static func localHostName() -> String {
-        let raw = ProcessInfo.processInfo.hostName
+        var buffer = [CChar](repeating: 0, count: 256)
+        let raw: String
+        if gethostname(&buffer, buffer.count) == 0 {
+            let bytes = buffer.prefix { $0 != 0 }.map { UInt8(bitPattern: $0) }
+            raw = String(decoding: bytes, as: UTF8.self)
+        } else {
+            raw = "This Mac"
+        }
         let stripped = raw.hasSuffix(".local") ? String(raw.dropLast(".local".count)) : raw
         let trimmed = stripped.trimmingCharacters(in: .whitespacesAndNewlines)
         return trimmed.isEmpty ? "This Mac" : trimmed

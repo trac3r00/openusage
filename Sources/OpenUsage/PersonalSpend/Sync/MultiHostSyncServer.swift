@@ -1,5 +1,6 @@
 import Foundation
 import Network
+import os
 
 final class MultiHostSyncServer: @unchecked Sendable {
     private let queue = DispatchQueue(label: "com.openusage.multihost-sync-server", qos: .utility)
@@ -19,6 +20,50 @@ final class MultiHostSyncServer: @unchecked Sendable {
     func updatePayload(_ payload: HostSpendPayload) {
         let encoded = Self.encode(payload)
         stateLock.withLock { payloadData = encoded }
+    }
+
+    func startAsync(port: UInt16, onReady: @escaping @Sendable (UInt16?) -> Void) {
+        stop()
+        let parameters = NWParameters.tcp
+        parameters.allowLocalEndpointReuse = true
+        let nwPort: NWEndpoint.Port = port == 0 ? .any : (NWEndpoint.Port(rawValue: port) ?? .any)
+        guard let listener = try? NWListener(using: parameters, on: nwPort) else {
+            AppLog.warn(.refresh, "multi-host sync server failed to create listener on port \(port)")
+            onReady(nil)
+            return
+        }
+        let notified = OSAllocatedUnfairLock(initialState: false)
+        listener.stateUpdateHandler = { [weak self] state in
+            switch state {
+            case .ready:
+                let bound = listener.port?.rawValue
+                self?.stateLock.withLock { self?.listeningPortValue = bound }
+                let shouldNotify = notified.withLock { flag -> Bool in
+                    guard !flag else { return false }
+                    flag = true
+                    return true
+                }
+                if shouldNotify { onReady(bound) }
+            case .failed(let error):
+                AppLog.warn(.refresh, "multi-host sync server failed: \(error.localizedDescription)")
+                self?.stateLock.withLock { self?.listeningPortValue = nil }
+                let shouldNotify = notified.withLock { flag -> Bool in
+                    guard !flag else { return false }
+                    flag = true
+                    return true
+                }
+                if shouldNotify { onReady(nil) }
+            case .cancelled:
+                self?.stateLock.withLock { self?.listeningPortValue = nil }
+            default:
+                break
+            }
+        }
+        listener.newConnectionHandler = { [weak self] connection in
+            self?.handle(connection)
+        }
+        stateLock.withLock { self.listener = listener }
+        listener.start(queue: queue)
     }
 
     @discardableResult

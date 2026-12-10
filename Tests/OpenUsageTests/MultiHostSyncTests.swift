@@ -6,9 +6,12 @@ final class MultiHostSyncTests: XCTestCase {
 
     func testEndpointNormalizationAndPeerParsing() {
         XCTAssertEqual(
-            MultiHostSyncSettings.parsePeers("bob-mini, 100.76.152.116:19471, http://bob-mini:19471\n10.0.0.5:20000"),
-            ["http://bob-mini:19471", "http://100.76.152.116:19471", "http://10.0.0.5:20000"]
+            MultiHostSyncSettings.parsePeers("bob-mini, 100.76.152.116:19471, http://bob-mini:19471, ssh://bob@bob-mini\n10.0.0.5:20000"),
+            ["http://bob-mini:19471", "http://100.76.152.116:19471", "ssh://bob@bob-mini:19471", "http://10.0.0.5:20000"]
         )
+        let ssh = MultiHostSyncSettings.sshTarget(for: "ssh://bob@bob-mini:19471")
+        XCTAssertEqual(ssh?.target, "bob@bob-mini")
+        XCTAssertEqual(ssh?.port, 19471)
         XCTAssertNil(MultiHostSyncSettings.normalizeEndpoint("ftp://bob-mini:21"))
         XCTAssertNil(MultiHostSyncSettings.normalizeEndpoint("   "))
     }

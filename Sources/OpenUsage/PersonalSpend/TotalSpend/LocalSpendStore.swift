@@ -63,8 +63,12 @@ final class LocalSpendStore {
         let payload = currentHostPayload(at: Date())
         let server = syncServer ?? MultiHostSyncServer(initialPayload: payload)
         server.updatePayload(payload)
-        listeningPort = server.start(port: port)
         syncServer = server
+        server.startAsync(port: port) { [weak self] boundPort in
+            Task { @MainActor [weak self] in
+                self?.listeningPort = boundPort
+            }
+        }
     }
 
     func syncPeersNow() {
