@@ -1,0 +1,60 @@
+import Foundation
+
+struct MultiHostSyncClient: Sendable {
+    var http: any HTTPClient = URLSessionHTTPClient()
+    var timeout: TimeInterval = 4
+
+    struct FetchResult: Sendable {
+        var payloads: [HostSpendPayload]
+        var statuses: [MultiHostPeerStatus]
+    }
+
+    func fetchPeers(_ endpoints: [String], selfHostID: String, now: Date = Date()) async -> FetchResult {
+        guard !endpoints.isEmpty else { return FetchResult(payloads: [], statuses: []) }
+        let client = self
+        return await withTaskGroup(of: (Int, HostSpendPayload?, MultiHostPeerStatus).self) { group in
+            for (index, endpoint) in endpoints.enumerated() {
+                group.addTask {
+                    let (payload, status) = await client.fetchOne(endpoint: endpoint, selfHostID: selfHostID, now: now)
+                    return (index, payload, status)
+                }
+            }
+            var ordered: [(Int, HostSpendPayload?, MultiHostPeerStatus)] = []
+            for await item in group {
+                ordered.append(item)
+            }
+            ordered.sort { $0.0 < $1.0 }
+            let payloads = ordered.compactMap(\.1)
+            let statuses = ordered.map(\.2)
+            return FetchResult(payloads: payloads, statuses: statuses)
+        }
+    }
+
+    private func fetchOne(endpoint: String, selfHostID: String, now: Date) async -> (HostSpendPayload?, MultiHostPeerStatus) {
+        guard let url = MultiHostSyncSettings.spendURL(for: endpoint) else {
+            return (nil, MultiHostPeerStatus(endpoint: endpoint, error: "Invalid peer address"))
+        }
+        do {
+            let response = try await http.get(url, headers: ["Accept": "application/json"], timeout: timeout)
+            guard response.isSuccess else {
+                return (nil, MultiHostPeerStatus(endpoint: endpoint, error: "HTTP \(response.statusCode)"))
+            }
+            let decoder = JSONDecoder()
+            decoder.dateDecodingStrategy = .iso8601
+            let payload = try decoder.decode(HostSpendPayload.self, from: response.body)
+            guard payload.schemaVersion == HostSpendPayload.currentSchemaVersion else {
+                return (nil, MultiHostPeerStatus(endpoint: endpoint, error: "Unsupported sync schema v\(payload.schemaVersion)"))
+            }
+            if payload.hostID == selfHostID {
+                return (nil, MultiHostPeerStatus(
+                    endpoint: endpoint, hostID: payload.hostID, hostName: payload.hostName, lastSyncedAt: now, error: nil
+                ))
+            }
+            return (payload, MultiHostPeerStatus(
+                endpoint: endpoint, hostID: payload.hostID, hostName: payload.hostName, lastSyncedAt: now, error: nil
+            ))
+        } catch {
+            return (nil, MultiHostPeerStatus(endpoint: endpoint, error: error.localizedDescription))
+        }
+    }
+}

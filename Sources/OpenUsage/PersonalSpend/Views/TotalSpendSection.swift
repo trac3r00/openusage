@@ -25,8 +25,11 @@ struct TotalSpendSection: View {
                 .padding(.bottom, DashboardGrid.sectionSpacing)
             }
         }
-        // The app's refresh cycle scans at launch and on every refresh; only turning the card back on
-        // needs a scan of its own, so opening the panel never starts one.
+        .onAppear {
+            if isEnabled {
+                container.localSpend.refreshIfDayChanged(accountKinds: Set(container.accounts.accounts.map(\.kind)))
+            }
+        }
         .onChange(of: isEnabled) { _, enabled in
             if enabled { container.localSpend.refresh(accountKinds: Set(container.accounts.accounts.map(\.kind))) }
         }
@@ -39,8 +42,9 @@ struct TotalSpendSection: View {
             .map { TotalSpendAccount(id: $0.cardID, kind: $0.kind, label: $0.label, snapshot: dataStore.snapshots[$0.cardID]) }
         let scans = container.localSpend.scans
         let pricing = container.localSpend.pricing
+        let sliceLabel = container.localSpend.syncedHostNames.isEmpty ? "This Mac" : "All Macs"
         return Dictionary(uniqueKeysWithValues: TotalSpendPeriod.allCases.map {
-            ($0, TotalSpendAggregator.total(for: $0, accounts: accounts, localScans: scans, now: now, pricing: pricing))
+            ($0, TotalSpendAggregator.total(for: $0, accounts: accounts, localScans: scans, now: now, pricing: pricing, localSliceLabel: sliceLabel))
         })
     }
 
@@ -102,6 +106,19 @@ struct TotalSpendSection: View {
                     .frame(maxWidth: .infinity, alignment: .leading)
                 }
                 if let top = projection.topModel { topModelLine(top) }
+                if !container.localSpend.syncedHostNames.isEmpty {
+                    HStack(spacing: 4) {
+                        Image(systemName: "network")
+                            .font(.system(size: 10))
+                            .foregroundStyle(.secondary)
+                        Text("Synced: \(container.localSpend.syncedHostNames.joined(separator: ", "))")
+                            .lineLimit(1)
+                            .truncationMode(.tail)
+                            .foregroundStyle(.secondary)
+                    }
+                    .font(.system(size: 10))
+                    .frame(maxWidth: .infinity, alignment: .leading)
+                }
             }
         }
         .padding(.horizontal, DashboardGrid.cardPadding)

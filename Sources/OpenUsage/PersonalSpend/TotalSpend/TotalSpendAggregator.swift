@@ -31,7 +31,8 @@ enum TotalSpendAggregator {
         localScans: [ProviderKind: LogUsageScan],
         now: Date,
         calendar: Calendar = .current,
-        pricing: ModelPricing = .empty
+        pricing: ModelPricing = .empty,
+        localSliceLabel: String = "This Mac"
     ) -> TotalSpend {
         var kinds: [ProviderKind] = []
         for account in accounts where !kinds.contains(account.kind) { kinds.append(account.kind) }
@@ -41,7 +42,7 @@ enum TotalSpendAggregator {
             let named = kindAccounts.count > 1
             if localLogKinds.contains(kind), let scan = localScans[kind],
                let local = localSlice(kind: kind, scan: scan, period: period, now: now, calendar: calendar) {
-                return [local.labeled(named ? "This Mac" : nil)]
+                return [local.labeled(named ? localSliceLabel : nil)]
             }
             // Claude Code billed to an Anthropic API organization is already in Claude's local logs
             // when this Mac has them, so the organization's slice leaves its Claude Code rows out.

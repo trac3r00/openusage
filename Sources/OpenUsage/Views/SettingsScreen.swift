@@ -19,6 +19,9 @@ struct SettingsScreen: View {
     @AppStorage(PaceMilestone.burningFast.settingKey) private var burningFastAlert = false
     @AppStorage(PaceMilestone.useItOrLoseIt.settingKey) private var useItOrLoseIt = false
     @AppStorage(LogLevelSetting.key) private var logLevel = LogLevelSetting.info
+    @AppStorage(TotalSpendSetting.enabledKey) private var totalSpendEnabled = true
+    @AppStorage(MultiHostSyncSettings.enabledKey) private var multiHostSyncEnabled = true
+    @AppStorage(MultiHostSyncSettings.peersKey) private var multiHostSyncPeers = ""
     @State private var launchAtLogin = LaunchAtLoginSetting()
     @State private var commandLineTool = CommandLineToolInstaller()
     @State private var notificationsDenied = false
@@ -126,6 +129,31 @@ struct SettingsScreen: View {
             }
         } header: {
             titled("Unify Accounts", info: "Show usage limits as if all accounts were one")
+        }
+        Section("Total Spend") {
+            Toggle("Show Total Spend", isOn: $totalSpendEnabled)
+            Toggle("Multi-Host Sync", isOn: $multiHostSyncEnabled)
+                .onChange(of: multiHostSyncEnabled) { container.localSpend.reconfigureSync() }
+            if multiHostSyncEnabled {
+                TextField("Peers (e.g. bob-mini, 100.76.152.116)", text: $multiHostSyncPeers)
+                    .textFieldStyle(.roundedBorder)
+                    .onSubmit { container.localSpend.syncPeersNow() }
+                HStack {
+                    if let port = container.localSpend.listeningPort {
+                        Text("Listening on :\(port)")
+                            .font(.caption)
+                            .foregroundStyle(.secondary)
+                    }
+                    Spacer(minLength: 0)
+                    Button("Sync Now") { container.localSpend.syncPeersNow() }
+                        .controlSize(.small)
+                }
+                if !container.localSpend.syncedHostNames.isEmpty {
+                    Text("Synced: \(container.localSpend.syncedHostNames.joined(separator: ", "))")
+                        .font(.caption)
+                        .foregroundStyle(.secondary)
+                }
+            }
         }
     }
 
