@@ -69,7 +69,7 @@ final class TotalSpendAggregatorTests: XCTestCase {
         let total = TotalSpendAggregator.total(for: .today, accounts: accounts, localScans: [:], now: now, calendar: calendar)
 
         XCTAssertEqual(total.slices.map(\.id), ["a", "b"])
-        XCTAssertEqual(total.slices.map(\.title), ["Cursor · Work", "Cursor · Personal"])
+        XCTAssertEqual(total.slices.map(\.title), ["\(ProviderKind.cursor.displayName) · Work", "\(ProviderKind.cursor.displayName) · Personal"])
         XCTAssertEqual(total.slices.map(\.amountUSD), [3, 2])
         XCTAssertEqual(total.slices.map(\.estimated), [false, false])
         XCTAssertEqual(total.projection(for: .cost).topModel, TotalSpendModel(name: "gpt-6", dollars: 5, tokens: 150))
@@ -81,7 +81,7 @@ final class TotalSpendAggregatorTests: XCTestCase {
 
         let total = TotalSpendAggregator.total(for: .today, accounts: accounts, localScans: [:], now: now, calendar: calendar)
 
-        XCTAssertEqual(total.slices.map(\.title), ["Cursor"])
+        XCTAssertEqual(total.slices.map(\.title), [ProviderKind.cursor.displayName])
     }
 
     func testClaudeCodeBilledToAnAPIOrganizationCountsOnceWhenLocalLogsHaveIt() {
