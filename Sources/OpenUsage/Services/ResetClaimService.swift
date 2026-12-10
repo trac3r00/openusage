@@ -102,8 +102,6 @@ enum ResetClaimRef: Hashable, Sendable {
 }
 
 extension MetricLine {
-    static let resetsLabel = "Rate Limit Resets"
-
     /// The Limit Resets row: how many resets the account holds, and when each one that has an expiry ends.
     static func resets(count: Int, expiriesAt: [Date]) -> MetricLine {
         .values(label: resetsLabel, values: [MetricValue(number: Double(count), kind: .count, label: "available")], expiriesAt: expiriesAt)

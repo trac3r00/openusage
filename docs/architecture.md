@@ -1,10 +1,11 @@
 # Architecture
 
-OpenUsage is a SwiftPM package with three targets:
+OpenUsage is a SwiftPM package with four targets:
 
-- `OpenUsage`: the library, where everything lives.
+- `OpenUsageLimits`: Foundation-only limits reader, catalog, and formatters shared by the app and CLI (no UI, Sparkle, or analytics dependencies).
+- `OpenUsage`: the app library, where views, providers, stores, and services live.
 - `OpenUsageApp`: a thin executable.
-- `OpenUsageCLI`: the `openusage` command, shipped at `Contents/Helpers/openusage`.
+- `OpenUsageCLI`: the `openusage` command, shipped at `Contents/Helpers/openusage`, linking only `OpenUsageLimits`.
 
 It uses Swift 6 with strict concurrency, and SwiftUI inside an AppKit status item and panel.
 
@@ -82,9 +83,13 @@ It leaves `openusage.layout.v2`, `menuBarLimit`, and `menuBarAlwaysShows` untouc
 
 ## Command line
 
-`OpenUsageCLI` finds the app bundle it ships inside and hands off to `UsageReader`, which reads
-the stored accounts and the snapshot cache. `LimitsEnvelope` writes the `openusage.limits.v2`
-JSON from each account's metric declarations. The command never refreshes and never opens the Keychain.
+`OpenUsageCLI` resolves its target defaults domain (`--bundle-id`, `OPENUSAGE_BUNDLE_ID`, or the
+app bundle it ships inside) and reads `accounts.v1` and `openusage.providerSnapshots.v12` via
+`OpenUsageLimits.LimitsReader` in a single `CFPreferencesCopyMultiple` call. `LimitsFormatter`
+renders `openusage.limits.v2` JSON as well as `pretty`, `ndjson`, `tsv`, `summary`, `--accounts`,
+`--best`, `--schema`, and structured `openusage.error.v1` errors. Because `OpenUsageCLI` links only
+Foundation-based `OpenUsageLimits`, it stays small and never loads AppKit, SwiftUI, Sparkle, or the
+Keychain.
 
 ## Views
 

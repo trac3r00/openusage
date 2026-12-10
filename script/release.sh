@@ -96,9 +96,6 @@ cp "$BUILD_BINARY" "$APP_BINARY"
 cp "$BUILD_CLI_BINARY" "$CLI_BINARY"
 chmod +x "$APP_BINARY"
 chmod +x "$CLI_BINARY"
-# The shared module links Sparkle even though the one-shot CLI never initializes the updater. Helpers
-# sit one directory below Contents, so give dyld the same embedded-framework location as the app binary.
-install_name_tool -add_rpath "@executable_path/../Frameworks" "$CLI_BINARY"
 # Fail loudly if the build ever silently regresses to a single arch (e.g. a dropped --arch flag): a
 # fat binary is the whole point, and generate_appcast derives Sparkle's hardwareRequirements from it.
 lipo -archs "$APP_BINARY" | grep -q "x86_64" && lipo -archs "$APP_BINARY" | grep -q "arm64" \

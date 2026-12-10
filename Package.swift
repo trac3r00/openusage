@@ -21,8 +21,13 @@ let package = Package(
     ],
     targets: [
         .target(
+            name: "OpenUsageLimits",
+            path: "Sources/OpenUsageLimits"
+        ),
+        .target(
             name: "OpenUsage",
             dependencies: [
+                "OpenUsageLimits",
                 .product(name: "KeyboardShortcuts", package: "KeyboardShortcuts"),
                 .product(name: "Sparkle", package: "Sparkle"),
                 .product(name: "PostHog", package: "posthog-ios")
@@ -44,7 +49,7 @@ let package = Package(
         ),
         .executableTarget(
             name: "OpenUsageCLI",
-            dependencies: ["OpenUsage"],
+            dependencies: ["OpenUsageLimits"],
             path: "Sources/OpenUsageCLI"
         ),
         .testTarget(
@@ -54,7 +59,7 @@ let package = Package(
         ),
         .testTarget(
             name: "OpenUsageCLITests",
-            dependencies: ["OpenUsageCLI"],
+            dependencies: ["OpenUsageCLI", "OpenUsageLimits"],
             path: "Tests/OpenUsageCLITests"
         )
     ]

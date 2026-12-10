@@ -1,12 +1,12 @@
 import Foundation
 
-enum ProgressFormat: Hashable, Sendable, Codable {
+public enum ProgressFormat: Hashable, Sendable, Codable {
     case percent
     case dollars
     case currency(code: String)
     case count(suffix: String)
 
-    var metricKind: MetricKind {
+    public var metricKind: MetricKind {
         switch self {
         case .percent:
             return .percent
@@ -17,13 +17,15 @@ enum ProgressFormat: Hashable, Sendable, Codable {
         }
     }
 
-    var currencyCode: String? {
+    public var currencyCode: String? {
         guard case .currency(let code) = self else { return nil }
         return code
     }
 }
 
-enum MetricLine: Hashable, Sendable, Codable {
+public enum MetricLine: Hashable, Sendable, Codable {
+    public static let resetsLabel = "Rate Limit Resets"
+
     case values(label: String, values: [MetricValue], expiriesAt: [Date] = [])
     case progress(
         label: String,
@@ -35,7 +37,7 @@ enum MetricLine: Hashable, Sendable, Codable {
     )
     case badge(label: String, text: String)
 
-    var label: String {
+    public var label: String {
         switch self {
         case .progress(let label, _, _, _, _, _),
              .values(let label, _, _),

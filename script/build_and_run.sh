@@ -87,11 +87,9 @@ rm -rf "$APP_BUNDLE"
 mkdir -p "$APP_MACOS" "$APP_HELPERS" "$APP_RESOURCES"
 cp "$BUILD_BINARY" "$APP_BINARY"
 cp "$BUILD_CLI_BINARY" "$CLI_BINARY"
+strip -x "$CLI_BINARY"
 chmod +x "$APP_BINARY"
 chmod +x "$CLI_BINARY"
-# The shared module links Sparkle even though the one-shot CLI never initializes the updater. Helpers
-# sit one directory below Contents, so give dyld the same embedded-framework location as the app binary.
-install_name_tool -add_rpath "@executable_path/../Frameworks" "$CLI_BINARY"
 
 # SwiftPM stamps LC_BUILD_VERSION's `sdk` field with the deployment target (macOS 15), not the real
 # SDK it compiled against. macOS gates the modern Liquid Glass control appearance (pop-up buttons,
@@ -196,11 +194,8 @@ fi
 "$ROOT_DIR/script/embed_sparkle.sh" "$APP_BUNDLE" "$APP_BINARY" "$CODESIGN_IDENTITY" "--options runtime" "$BUILD_ARTIFACTS"
 
 if [ -n "$CODESIGN_IDENTITY" ]; then
-  # The helper links Sparkle too, so it needs the same disable-library-validation entitlement as the app
-  # (a self-signed identity has no Team ID); without it dyld kills `openusage` before it prints anything.
   /usr/bin/codesign --force --options runtime \
     --sign "$CODESIGN_IDENTITY" \
-    --entitlements "$SIGN_ENTITLEMENTS" \
     "$CLI_BINARY" >/dev/null
   # Not --deep: the Sparkle framework is already signed above and must keep that signature.
   /usr/bin/codesign --force --options runtime \
