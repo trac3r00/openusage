@@ -5,108 +5,106 @@ import XCTest
 
 @MainActor
 final class OAuthRefreshPersistenceTests: XCTestCase {
-    func testAntigravityRefreshPersistsTheNewAccessTokenAndUsesIt() async throws {
-        let account = Account(kind: .antigravity, label: "Google")
-        let vault = InMemoryCredentialVault()
-        try vault.save(
-            .oauth(OAuthTokens(accessToken: "old-access", refreshToken: "google-refresh", expiresAt: .distantPast)),
-            for: account.id
-        )
+    nonisolated private static let grokCredits = #"{"config":{"currentPeriod":{"type":"USAGE_PERIOD_TYPE_WEEKLY","start":"2099-01-01T00:00:00Z","end":"2099-01-08T00:00:00Z"},"creditUsagePercent":25}}"#
+
+    func testARefreshPersistsTheNewAccessTokenAndUsesIt() async throws {
         let http = RoutingHTTPClient { request in
-            switch request.url.absoluteString {
-            case "https://oauth2.googleapis.com/token":
-                return HTTPResponse(statusCode: 200, headers: [:], body: Data(#"{"access_token":"new-access","expires_in":3600}"#.utf8))
-            case "https://cloudcode-pa.googleapis.com/v1internal:retrieveUserQuotaSummary":
-                let body = #"{"groups":[{"displayName":"Gemini Models","buckets":[{"bucketId":"gemini-5h","remainingFraction":0.8}]}]}"#
-                return HTTPResponse(statusCode: 200, headers: [:], body: Data(body.utf8))
+            switch request.url {
+            case GrokLogin.tokenURL:
+                return .json(#"{"access_token":"new-access","expires_in":3600}"#)
+            case GrokUsageClient.creditsConfigURL:
+                return .json(Self.grokCredits)
             default:
-                return HTTPResponse(statusCode: 404, headers: [:], body: Data())
+                return .json("{}")
             }
         }
-        let runtime = AccountProviderRuntime(account: account, vault: vault, http: http)
+        let runtime = try AccountProviderRuntime.forTesting(
+            .grok, label: "Grok",
+            credential: .oauth(OAuthTokens(accessToken: "old-access", refreshToken: "grok-refresh", expiresAt: .distantPast)), http: http
+        )
 
-        let snapshot = try await runtime.refresh().get()
+        _ = try await runtime.refresh().get()
 
-        let tokenRequest = try XCTUnwrap(http.requests.first { $0.url.host() == "oauth2.googleapis.com" })
+        let tokenRequest = try XCTUnwrap(http.requests.first { $0.url == GrokLogin.tokenURL })
         XCTAssertEqual(String(decoding: tokenRequest.body ?? Data(), as: UTF8.self),
-                       "client_id=\(AntigravityLogin.clientID.urlFormEncoded)&client_secret=\(AntigravityLogin.clientSecret.urlFormEncoded)"
-                       + "&refresh_token=google-refresh&grant_type=refresh_token")
-        let quotaRequests = http.requests.filter { $0.url.path.hasSuffix("retrieveUserQuotaSummary") }
+                       "grant_type=refresh_token&client_id=\(GrokLogin.clientID.urlFormEncoded)&refresh_token=grok-refresh")
+        let quotaRequests = http.requests.filter { $0.url == GrokUsageClient.creditsConfigURL }
         XCTAssertFalse(quotaRequests.isEmpty)
         XCTAssertTrue(quotaRequests.allSatisfy { $0.headers["Authorization"] == "Bearer new-access" }, "\(quotaRequests)")
-        guard case .oauth(let saved)? = try vault.load(account.id) else {
+        guard case .oauth(let saved)? = try runtime.vault.load(runtime.account.id) else {
             return XCTFail("Expected the refreshed OAuth credential in the vault")
         }
         XCTAssertEqual(saved.accessToken, "new-access")
-        XCTAssertEqual(saved.refreshToken, "google-refresh")
+        XCTAssertEqual(saved.refreshToken, "grok-refresh")
         XCTAssertEqual(try XCTUnwrap(saved.expiresAt).timeIntervalSinceNow, 3600, accuracy: 5, "the provider's own expiry; the refresh margin applies when it is read")
     }
 
     func testOutageWhileRenewingEarlyKeepsTheStillValidToken() async throws {
-        let now = Date()
-        let account = Account(kind: .antigravity, label: "Google")
-        let vault = InMemoryCredentialVault()
-        let stored = AccountCredential.oauth(
-            OAuthTokens(accessToken: "old-access", refreshToken: "google-refresh", expiresAt: now.addingTimeInterval(120))
-        )
-        try vault.save(stored, for: account.id)
-        let http = RoutingHTTPClient { request in
-            switch request.url.absoluteString {
-            case "https://oauth2.googleapis.com/token":
-                return HTTPResponse(statusCode: 503, headers: [:], body: Data())
-            case "https://cloudcode-pa.googleapis.com/v1internal:retrieveUserQuotaSummary":
-                let body = #"{"groups":[{"displayName":"Gemini Models","buckets":[{"bucketId":"gemini-5h","remainingFraction":0.8}]}]}"#
-                return HTTPResponse(statusCode: 200, headers: [:], body: Data(body.utf8))
-            default:
-                return HTTPResponse(statusCode: 404, headers: [:], body: Data())
+        let cases: [(kind: ProviderKind, tokenURL: URL, usageURL: URL, usage: String)] = [
+            (.grok, GrokLogin.tokenURL, GrokUsageClient.creditsConfigURL, Self.grokCredits),
+            (.claude, ClaudeLogin.tokenURL, ClaudeUsageClient.usageURL, ProviderFixtures.claudeUsage)
+        ]
+        for (kind, tokenURL, usageURL, usage) in cases {
+            let now = Date()
+            let stored = AccountCredential.oauth(
+                OAuthTokens(accessToken: "old-access", refreshToken: "old-refresh", expiresAt: now.addingTimeInterval(120))
+            )
+            let http = RoutingHTTPClient { request in
+                switch request.url {
+                case tokenURL:
+                    return .status(503)
+                case usageURL:
+                    return .json(usage)
+                default:
+                    return .json("{}")
+                }
             }
+            let runtime = try AccountProviderRuntime.forTesting(kind, credential: stored, http: http, now: { now })
+
+            _ = try await runtime.refresh().get()
+
+            XCTAssertEqual(http.requests.first?.url, tokenURL, "\(kind): a token inside the margin is renewed before the usage read")
+            XCTAssertEqual(http.requests.filter { $0.url == tokenURL }.count, 1, "\(kind)")
+            let usageRequests = http.requests.filter { $0.url == usageURL }
+            XCTAssertFalse(usageRequests.isEmpty, "\(kind)")
+            XCTAssertTrue(usageRequests.allSatisfy { $0.headers["Authorization"] == "Bearer old-access" }, "\(kind): \(usageRequests)")
+            XCTAssertEqual(try runtime.vault.load(runtime.account.id), stored, "\(kind)")
         }
-        let runtime = AccountProviderRuntime(account: account, vault: vault, http: http, now: { now })
-
-        _ = try await runtime.refresh().get()
-
-        XCTAssertEqual(http.requests.filter { $0.url == AntigravityLogin.tokenURL }.count, 1)
-        let quotaRequests = http.requests.filter { $0.url.path.hasSuffix("retrieveUserQuotaSummary") }
-        XCTAssertFalse(quotaRequests.isEmpty)
-        XCTAssertTrue(quotaRequests.allSatisfy { $0.headers["Authorization"] == "Bearer old-access" }, "\(quotaRequests)")
-        XCTAssertEqual(try vault.load(account.id), stored)
     }
 
     func testAFailedRenewalKeepsTheStoredSignInAndReadsAsItsCause() async throws {
         let cases: [(answer: @Sendable () throws -> HTTPResponse, message: (ProviderKind) -> String?, kind: RefreshFailure.Kind?)] = [
-            ({ .json(#"{"error":"invalid_grant"}"#, status: 400) }, { ProviderError.signInExpired($0).localizedDescription }, nil),
-            ({ .json(#"{"error":"invalid_grant"}"#, status: 401) }, { ProviderError.signInExpired($0).localizedDescription }, nil),
-            ({ .json(#"{"error":"invalid_grant"}"#, status: 403) }, { ProviderError.signInExpired($0).localizedDescription }, nil),
+            ({ .json(#"{"error":"invalid_grant"}"#, status: 400) }, { ProviderError.signInExpired($0).localizedDescription }, .refused),
+            ({ .json(#"{"error":"invalid_grant"}"#, status: 401) }, { ProviderError.signInExpired($0).localizedDescription }, .refused),
+            ({ .json(#"{"error":"invalid_grant"}"#, status: 403) }, { ProviderError.signInExpired($0).localizedDescription }, .refused),
             ({ .json(#"{"error":"invalid_request"}"#, status: 400) }, { _ in ProviderError.requestFailed(400).localizedDescription }, .refused),
             ({ .json("<html>Service Unavailable</html>", status: 503) }, { _ in ProviderError.requestFailed(503).localizedDescription }, .refused),
             (
-                { HTTPResponse(statusCode: 429, headers: ["retry-after": "120"], body: Data()) },
+                { .status(429, headers: ["retry-after": "120"]) },
                 { _ in ProviderError.rateLimited(retryAfter: 120).localizedDescription }, .rateLimited(retryAfter: 120)
             ),
-            ({ throw URLError(.notConnectedToInternet) }, { _ in nil }, .unreachable),
+            ({ throw URLError(.notConnectedToInternet) }, { _ in nil }, .offline),
             ({ .json(#"{"token_type":"Bearer"}"#) }, { _ in ProviderError.invalidResponse.localizedDescription }, nil)
         ]
         let renewals: [(kind: ProviderKind, tokenURL: URL)] = [
+            (.amp, AmpLogin.authenticateURL),
             (.claude, ClaudeLogin.tokenURL),
             (.codex, CodexLogin.tokenURL),
             (.cursor, CursorUsageClient.refreshURL),
-            (.antigravity, AntigravityLogin.tokenURL),
             (.grok, GrokLogin.tokenURL)
         ]
         for (index, (answer, message, failureKind)) in cases.enumerated() {
             for (kind, tokenURL) in renewals {
-                let account = Account(kind: kind, label: "Personal")
-                let vault = InMemoryCredentialVault()
                 let stored = AccountCredential.oauth(
                     OAuthTokens(accessToken: "old-access", refreshToken: "old-refresh", expiresAt: .distantPast)
                 )
-                try vault.save(stored, for: account.id)
                 let http = RoutingHTTPClient { _ in try answer() }
+                let runtime = try AccountProviderRuntime.forTesting(kind, label: "Personal", credential: stored, http: http)
 
-                let failure = await AccountProviderRuntime(account: account, vault: vault, http: http).refresh().failure
+                let failure = await runtime.refresh().failure
 
                 XCTAssertEqual(http.requests.map(\.url), [tokenURL], "case \(index) \(kind)")
-                XCTAssertEqual(try vault.load(account.id), stored, "case \(index) \(kind)")
+                XCTAssertEqual(try runtime.vault.load(runtime.account.id), stored, "case \(index) \(kind)")
                 if let expected = message(kind) { XCTAssertEqual(failure?.message, expected, "case \(index) \(kind)") }
                 if let failureKind { XCTAssertEqual(failure?.kind, failureKind, "case \(index) \(kind)") }
             }
@@ -114,16 +112,13 @@ final class OAuthRefreshPersistenceTests: XCTestCase {
     }
 
     func testConcurrentRenewalsForOneAccountSendItsRefreshTokenOnce() async throws {
-        let account = Account(kind: .claude, label: "Claude")
-        let vault = InMemoryCredentialVault()
         let expired = AccountCredential.oauth(OAuthTokens(accessToken: "old-access", refreshToken: "old-refresh", expiresAt: .distantPast))
-        try vault.save(expired, for: account.id)
         let renewal = HeldResponse()
         let http = RoutingHTTPClient { _ in
             await renewal.hold()
             return .json(#"{"access_token":"new-access","refresh_token":"rotated-refresh","expires_in":3600}"#)
         }
-        let runtime = AccountProviderRuntime(account: account, vault: vault, http: http)
+        let runtime = try AccountProviderRuntime.forTesting(.claude, label: "Claude", credential: expired, http: http)
 
         let first = Task { try await runtime.freshTokens(expired, grant: ClaudeLogin.refresh) }
         await renewal.waitUntilHeld()
@@ -137,12 +132,9 @@ final class OAuthRefreshPersistenceTests: XCTestCase {
     }
 
     func testALate401AfterAnotherRenewalRetriesWithTheStoredTokens() async throws {
-        let account = Account(kind: .claude, label: "Claude")
-        let vault = InMemoryCredentialVault()
         let old = AccountCredential.oauth(OAuthTokens(accessToken: "old-access", refreshToken: "old-refresh"))
-        try vault.save(old, for: account.id)
         let http = RoutingHTTPClient { _ in .json(#"{"access_token":"new-access","refresh_token":"rotated-refresh","expires_in":3600}"#) }
-        let runtime = AccountProviderRuntime(account: account, vault: vault, http: http)
+        let runtime = try AccountProviderRuntime.forTesting(.claude, label: "Claude", credential: old, http: http)
         let read: (OAuthTokens) async throws -> HTTPResponse = { tokens in
             .json("{}", status: tokens.accessToken == "old-access" ? 401 : 200)
         }
@@ -156,16 +148,16 @@ final class OAuthRefreshPersistenceTests: XCTestCase {
     }
 
     func testClaudeIdentityWriteBackKeepsATokenRenewedDuringTheProfileRead() async throws {
-        let account = Account(kind: .claude, label: "Claude")
-        let vault = InMemoryCredentialVault()
-        try vault.save(.oauth(OAuthTokens(accessToken: "old-access", refreshToken: "old-refresh")), for: account.id)
         let profile = HeldResponse()
         let http = RoutingHTTPClient { request in
-            guard request.url.path == "/api/oauth/profile" else { return HTTPResponse(statusCode: 404, headers: [:], body: Data()) }
+            guard request.url.path == "/api/oauth/profile" else { return .status(404) }
             await profile.hold()
             return .json(#"{"account":{"uuid":"acct"},"organization":{"uuid":"org"}}"#)
         }
-        let runtime = AccountProviderRuntime(account: account, vault: vault, http: http)
+        let runtime = try AccountProviderRuntime.forTesting(
+            .claude, label: "Claude", credential: .oauth(OAuthTokens(accessToken: "old-access", refreshToken: "old-refresh")), http: http
+        )
+        let (account, vault) = (runtime.account, runtime.vault)
         let renewed = OAuthTokens(accessToken: "new-access", refreshToken: "rotated-refresh")
 
         let hourly = Task { await runtime.refreshHourlyReads(of: ProviderSnapshot(providerID: account.cardID, displayName: "Claude", lines: [])) }
@@ -182,19 +174,19 @@ final class OAuthRefreshPersistenceTests: XCTestCase {
     func testARenewalTheKeychainRefusesIsUsedAndSavedOnTheNextLoad() async throws {
         let renewals: [(ProviderKind, @MainActor (AccountProviderRuntime, OAuthTokens) async throws -> OAuthTokens)] = [
             (.claude, { try await $0.freshTokens(.oauth($1), grant: ClaudeLogin.refresh) }),
-            (.cursor, { try await $0.refreshCursorTokens($1) })
+            (.cursor, { try await $0.freshTokens(.oauth($1), grant: CursorLogin.refresh, renewWithin: CursorLogin.renewalLead) })
         ]
         for (kind, renew) in renewals {
             let account = Account(kind: kind, label: "Personal")
-            let vault = FailingVault()
+            let vault = HookedVault()
             let old = OAuthTokens(accessToken: "old-access", refreshToken: "old-refresh", expiresAt: .distantPast)
             try vault.save(.oauth(old), for: account.id)
             let http = RoutingHTTPClient { _ in .json(#"{"access_token":"new-access","refresh_token":"rotated-refresh","expires_in":3600}"#) }
             let runtime = AccountProviderRuntime(account: account, vault: vault, http: http)
 
-            vault.updateError.value = KeychainVaultError.status(errSecInteractionNotAllowed)
+            vault.onUpdate.value = { _ in throw KeychainVaultError.status(errSecInteractionNotAllowed) }
             let renewed = try await renew(runtime, old)
-            vault.updateError.value = nil
+            vault.onUpdate.value = nil
             let next = try await runtime.loadCredential()
 
             XCTAssertEqual(renewed.accessToken, "new-access", "\(kind)")
@@ -206,22 +198,19 @@ final class OAuthRefreshPersistenceTests: XCTestCase {
     func testAnEarlyRenewalTheProviderRateLimitsWaitsOutItsRetryAfter() async throws {
         let renewals: [(ProviderKind, TimeInterval, @MainActor (AccountProviderRuntime, OAuthTokens) async throws -> OAuthTokens)] = [
             (.claude, 120, { try await $0.freshTokens(.oauth($1), grant: ClaudeLogin.refresh) }),
-            (.cursor, 86_400, { try await $0.cursorTokens(.oauth($1)) })
+            (.cursor, 86_400, { try await $0.freshTokens(.oauth($1), grant: CursorLogin.refresh, renewWithin: CursorLogin.renewalLead) })
         ]
         for (kind, expiresIn, renew) in renewals {
             let start = Date()
-            let clock = TestSwitch(start)
-            let account = Account(kind: kind, label: "Personal")
-            let vault = InMemoryCredentialVault()
+            let clock = TestClock(start)
             let current = OAuthTokens(accessToken: "old-access", refreshToken: "old-refresh", expiresAt: start.addingTimeInterval(expiresIn))
-            try vault.save(.oauth(current), for: account.id)
-            let http = RoutingHTTPClient { _ in HTTPResponse(statusCode: 429, headers: ["retry-after": "60"], body: Data()) }
-            let runtime = AccountProviderRuntime(account: account, vault: vault, http: http, now: { clock.value })
+            let http = RoutingHTTPClient { _ in .status(429, headers: ["retry-after": "60"]) }
+            let runtime = try AccountProviderRuntime.forTesting(kind, label: "Personal", credential: .oauth(current), http: http, now: { clock.now })
 
             _ = try await renew(runtime, current)
             _ = try await renew(runtime, current)
             XCTAssertEqual(http.requests.count, 1, "\(kind): no early renewal inside the Retry-After")
-            clock.value = start.addingTimeInterval(61)
+            clock.set(start.addingTimeInterval(61))
             let tokens = try await renew(runtime, current)
 
             XCTAssertEqual(tokens, current, "\(kind)")

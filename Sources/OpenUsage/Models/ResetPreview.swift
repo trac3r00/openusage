@@ -18,9 +18,9 @@ struct ResetPreview: Equatable {
     /// against that half: a full Fable row is half the Weekly row.
     static let fableShareOfWeekly = 0.5
 
-    private static let session = ClaudeResetWindow.session.title
-    private static let weekly = ClaudeResetWindow.weekly.title
-    private static let fable = ClaudeResetWindow.fable.title
+    private static let session = "Session"
+    private static let weekly = "Weekly"
+    private static let fable = "Fable"
 
     /// `windowTitle` lists a reset's windows as "Session, Weekly"; nil when the provider named none.
     static func scope(windowTitle: String?) -> Scope {

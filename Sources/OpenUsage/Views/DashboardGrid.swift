@@ -2,20 +2,30 @@ import AppKit
 import SwiftUI
 
 enum DashboardGrid {
-    static let cardPadding = Theme.Spacing.xl
-    static let cardTopPadding = Theme.Spacing.m
-    static let cardBottomPadding = Theme.Spacing.l
-    static let headerGap = Theme.Spacing.xs
-    static let sectionSpacing = Theme.Spacing.xxl
-    static let accountSpacing = Theme.Spacing.m
-    static let captionGap = Theme.Spacing.xs
-    static let columnGap = Theme.Spacing.m
+    static let cardPadding: CGFloat = 12
+    static let cardTopPadding: CGFloat = 8
+    static let cardBottomPadding: CGFloat = 10
+    static let headerGap: CGFloat = 4
+    static let sectionSpacing: CGFloat = 14
+    static let accountSpacing: CGFloat = 8
+    static let captionGap: CGFloat = 4
+    static let columnGap: CGFloat = 8
     static let rowHeight: CGFloat = 22
     static let levelHeight: CGFloat = 9
     static let labelWidth: CGFloat = 90
     static let valueWidth: CGFloat = 52
-    static let resetWidth: CGFloat = 48
-    static let clockResetWidth: CGFloat = 60
+    /// Fits the widest countdown in the app's language: 56pt in English, wider for longer translations.
+    static let resetWidth: CGFloat = {
+        let font = NSFont.monospacedDigitSystemFont(ofSize: 11, weight: .regular)
+        let countdowns: [String] = [
+            String(localized: "\(11)mo") + " " + String(localized: "\(29)d"),
+            String(localized: "\(29)d") + " " + String(localized: "\(23)h"),
+            String(localized: "\(23)h") + " " + String(localized: "\(59)m")
+        ]
+        let widths: [CGFloat] = countdowns.map { ($0 as NSString).size(withAttributes: [.font: font]).width }
+        return max(56, (widths.max() ?? 0).rounded(.up))
+    }()
+    static let clockResetWidth: CGFloat = 80
 
     static let headerFont: Font = .system(size: 15, weight: .semibold)
     static let planFont: Font = .system(size: 10, weight: .medium)

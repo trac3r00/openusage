@@ -15,6 +15,28 @@ final class DashboardLabelFitTests: XCTestCase {
         }
     }
 
+    func testEveryEnglishClockResetFitsItsColumn() {
+        let english = Locale(identifier: "en_US")
+        let mornings: [Date] = (0..<7).map { Date(timeIntervalSince1970: 1_794_394_680 + Double($0) * 86_400) } // Wed 2026-11-11 10:58 UTC
+        for date in mornings + mornings.map({ $0.addingTimeInterval(12 * 3600) }) {
+            for label in [TimeFormatSetting.twelveHour.weekdayTime(date, base: english, timeZone: .gmt), TimeFormatSetting.twentyFourHour.weekdayTime(date, base: english, timeZone: .gmt)] {
+                let text = Text(label).font(DashboardMetricRow.resetFont).monospacedDigit().fixedSize()
+                XCTAssertLessThanOrEqual(NSHostingView(rootView: text).fittingSize.width, DashboardGrid.clockResetWidth, label)
+            }
+        }
+    }
+
+    func testTheEnglishResetColumnKeepsItsWidth() {
+        XCTAssertEqual(DashboardGrid.resetWidth, 56, "only a longer translation widens the column")
+    }
+
+    func testTheWidestCountdownsFitTheResetColumn() {
+        for countdown in ["11mo 29d", "29d 23h", "23h 59m"] {
+            let text = Text(countdown).font(DashboardMetricRow.resetFont).monospacedDigit().fixedSize()
+            XCTAssertLessThanOrEqual(NSHostingView(rootView: text).fittingSize.width, DashboardGrid.resetWidth, countdown)
+        }
+    }
+
     func testLongAccountNameLeavesThePlanReadable() throws {
         let width = PanelMetrics.width - 2 * PanelMetrics.margin - 2 * DashboardGrid.cardPadding
         let plan = "SuperGrok Heavy"

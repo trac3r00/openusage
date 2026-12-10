@@ -9,12 +9,9 @@ struct UsageBreakdownDetail: View {
 
     let content: Content
     let provider: Provider
-    var animates = true
     var onCopy: (UsageBreakdown, ModelFigure) -> Bool
-    var onHoverChange: (Bool) -> Void
 
     @AppStorage(ModelFigure.key) private var figure = ModelFigure.cost
-    @State private var copied = false
 
     static let width: CGFloat = 288
     static let padding: CGFloat = 14
@@ -26,16 +23,10 @@ struct UsageBreakdownDetail: View {
             .fixedSize(horizontal: false, vertical: true)
             .overlay(alignment: .topTrailing) {
                 if case .reported(let breakdown) = content, !breakdown.isEmpty {
-                    CopyFeedbackButton(accessibilityLabel: "Copy \(breakdown.archivedTitle() ?? breakdown.window.title) Usage", copied: $copied, action: { onCopy(breakdown, figure) })
+                    CopyFeedbackButton(accessibilityLabel: String(localized: "Copy \(breakdown.archivedTitle() ?? String(localized: breakdown.window.title)) Usage"), action: { onCopy(breakdown, figure) })
                         .padding(4)
                         .background(Theme.controlFill, in: Circle())
                         .padding(10)
-                }
-            }
-            .onContinuousHover { phase in
-                switch phase {
-                case .active: onHoverChange(true)
-                case .ended: onHoverChange(false)
                 }
             }
     }
@@ -44,11 +35,11 @@ struct UsageBreakdownDetail: View {
     private var detail: some View {
         switch content {
         case .reported(let breakdown):
-            UsageBreakdownContent(breakdown: breakdown, provider: provider, figure: figure, onPickFigure: { figure = $0 }, animates: animates)
+            UsageBreakdownContent(breakdown: breakdown, provider: provider, figure: figure, onPickFigure: { figure = $0 })
         case let .saved(window, figures, status, date):
-            let saved = date.map { "Saved \($0.formatted(date: .abbreviated, time: .shortened))" } ?? "Saved Total"
+            let saved = date.map { String(localized: "Saved \($0.formatted(date: .abbreviated, time: .shortened))") } ?? String(localized: "Saved Total")
             VStack(alignment: .leading, spacing: 14) {
-                UsageSummary(title: "\(window.title) · \(saved)", figures: figures)
+                UsageSummary(title: "\(String(localized: window.title)) · \(saved)", figures: figures)
                 if status.refreshing {
                     HStack(spacing: 6) {
                         MotionAwareProgressView(controlSize: .small)
@@ -59,7 +50,7 @@ struct UsageBreakdownDetail: View {
                     VStack(alignment: .leading, spacing: 2) {
                         Text("Breakdown Unavailable")
                             .font(.callout.weight(.medium))
-                        Text(status.notice ?? status.staleness ?? "Refresh to load the details for this range.")
+                        Text(status.notice ?? status.staleness ?? String(localized: "Refresh to load the details for this range."))
                             .font(.caption)
                             .foregroundStyle(.secondary)
                     }
@@ -75,7 +66,8 @@ struct UsageBreakdownContent: View {
     let figure: ModelFigure
     /// Leave it out where nothing can be clicked, as in a picture, and the switch isn't drawn.
     var onPickFigure: ((ModelFigure) -> Void)?
-    var animates = false
+
+    @Environment(\.reduceAnimations) private var reduceAnimations
 
     /// The stored choice, unless this range can't show it.
     private var shownFigure: ModelFigure {
@@ -91,7 +83,7 @@ struct UsageBreakdownContent: View {
     }
 
     private var title: some View {
-        Text(breakdown.archivedTitle() ?? breakdown.window.title)
+        Text(breakdown.archivedTitle() ?? String(localized: breakdown.window.title))
             .font(.system(size: 11, weight: .semibold))
             .foregroundStyle(.secondary)
             .lineLimit(1)
@@ -102,7 +94,7 @@ struct UsageBreakdownContent: View {
             title
             VStack(spacing: 0) {
                 ProviderIcon(id: provider.icon, side: 24, inset: 0.04)
-                    .phaseAnimator(animates ? [0.5, 0.2] : [0.5]) { mark, opacity in
+                    .phaseAnimator(reduceAnimations ? [0.5] : [0.5, 0.2]) { mark, opacity in
                         mark.opacity(opacity)
                     } animation: { _ in
                         .easeInOut(duration: 2.8)
@@ -125,7 +117,7 @@ struct UsageBreakdownContent: View {
 
     private var details: some View {
         VStack(alignment: .leading, spacing: 14) {
-            UsageSummary(title: breakdown.archivedTitle() ?? breakdown.window.title, figures: breakdown.figures)
+            UsageSummary(title: breakdown.archivedTitle() ?? String(localized: breakdown.window.title), figures: breakdown.figures)
             if !breakdown.tokenParts.isEmpty {
                 TokenMix(parts: breakdown.tokenParts, fillsTotal: breakdown.tokenPartsFillTotal)
             }
@@ -146,7 +138,7 @@ struct UsageBreakdownContent: View {
                 if let onPickFigure, breakdown.modelFigures.count > 1 {
                     CapsuleSegments(
                         options: breakdown.modelFigures.map { ($0, $0.label) },
-                        selection: Binding(get: { shownFigure }, set: onPickFigure),
+                        selection: Binding(get: { shownFigure }, set: { onPickFigure($0) }),
                         height: 22,
                         fontSize: 11,
                         segmentWidth: 48

@@ -1,15 +1,11 @@
 import Foundation
 
 /// A CLIProxyAPI server the user connected with its management key. The hub owns its list of logins;
-/// each supported login is mirrored as an ordinary Claude, ChatGPT, Antigravity, Devin, or Grok account
+/// each supported login is mirrored as an ordinary Claude, ChatGPT, Devin, or Grok account
 /// that carries a `HubLink`.
 struct CLIProxyHub: Codable, Identifiable, Hashable, Sendable {
     /// The bundled mark (`ProviderIcons/cliproxyapi.svg`) on the hub's row and on its accounts' badge.
     static let markID = "cliproxyapi"
-    /// The hub's off switch: while false, Add Account offers no hub, and a stored hub or an account's hub
-    /// link reads no key and sends nothing.
-    static let isEnabled = true
-    static let offMessage = "CLIProxyAPI hubs are turned off in this version of OpenUsage."
 
     let id: UUID
     let url: URL
@@ -32,7 +28,7 @@ struct CLIProxyHub: Codable, Identifiable, Hashable, Sendable {
     /// fragment, and a pasted panel or API path (`/management.html`, `/v0/management`, `/v1`) are
     /// dropped. A path the hub sits under behind a reverse proxy is kept.
     static func baseURL(from input: String) -> URL? {
-        var text = input.trimmingCharacters(in: .whitespacesAndNewlines)
+        var text = input.trimmed
         guard !text.isEmpty else { return nil }
         if !text.contains("://") { text = "https://" + text }
         guard var components = URLComponents(string: text),
@@ -103,28 +99,23 @@ struct HubLink: Codable, Hashable, Sendable {
 }
 
 /// What it takes to make a hub's mirrored accounts match its login list, in the listing's order. A login
-/// disabled on the hub counts as gone. A login missing from the list is removed only when the previous
-/// list lacked it too, so a hub that answers mid-restart, or with a list cut short, never erases accounts.
-/// A login listed without an auth index keeps its account as it is.
+/// missing from the list, or disabled on the hub, is gone: CLIProxyAPI loads every login before it starts
+/// listening, so a hub that answers lists them all. A login listed without an auth index keeps its account
+/// as it is.
 struct HubReconciliation {
     var added: [(kind: ProviderKind, label: String, link: HubLink)] = []
     var removed: [UUID] = []
     var relinked: [UUID: HubLink] = [:]
-    /// The accounts whose logins this list lacks for the first time; they stay until the next list agrees.
-    var missing: Set<UUID> = []
 
     var isEmpty: Bool { added.isEmpty && removed.isEmpty && relinked.isEmpty }
 
-    init(hub: CLIProxyHub, logins: [HubLogin], accounts: [Account], missingBefore: Set<UUID>) {
+    init(hub: CLIProxyHub, logins: [HubLogin], accounts: [Account]) {
         let listed = Dictionary(logins.map { ($0.id, $0) }, uniquingKeysWith: { first, _ in first })
         var mirroredIDs = Set<String>()
         for account in accounts {
             guard let link = account.hub, link.hubID == hub.id else { continue }
-            guard let login = listed[link.loginID] else {
-                if missingBefore.contains(account.id) { removed.append(account.id) } else { missing.insert(account.id) }
-                continue
-            }
-            guard !login.isDisabled, login.kind == account.kind, mirroredIDs.insert(login.id).inserted else {
+            guard let login = listed[link.loginID], !login.isDisabled, login.kind == account.kind,
+                  mirroredIDs.insert(login.id).inserted else {
                 removed.append(account.id)
                 continue
             }
@@ -155,11 +146,16 @@ struct HubLogin: Equatable, Sendable {
         return switch provider {
         case "claude": .claude
         case "codex": .codex
-        case "antigravity": .antigravity
         case "devin": .devin
         case "xai": .grok
         default: nil
         }
+    }
+
+    /// An enabled login OpenUsage can't mirror. A file the hub couldn't read lists as provider `unknown`
+    /// and isn't a login at all.
+    var isUnsupported: Bool {
+        !isDisabled && kind == nil && provider != "unknown"
     }
 
     /// The listing's logins in hub order. An entry without an id is skipped; an undecodable body throws.
@@ -172,7 +168,7 @@ struct HubLogin: Equatable, Sendable {
             let authIndex = entry.authIndex.flatMap { $0.isEmpty ? nil : $0 }
             let provider = (entry.provider ?? entry.type ?? "").lowercased()
             let label = [entry.email, entry.account, entry.label, entry.name].lazy
-                .compactMap { $0?.trimmingCharacters(in: .whitespacesAndNewlines) }
+                .compactMap { $0?.trimmed }
                 .first { !$0.isEmpty } ?? id
             return HubLogin(
                 id: id,

@@ -5,6 +5,24 @@ import XCTest
 
 @MainActor
 final class LaunchAtLoginSettingTests: XCTestCase {
+    func testCreatingTheSettingMakesNoStatusCheckAndTheFirstRefreshShowsALoginItemThatIsOn() {
+        var statusChecks = 0
+        let setting = LaunchAtLoginSetting(
+            currentStatus: {
+                statusChecks += 1
+                return true
+            },
+            setEnabled: { _ in XCTFail("Creating or refreshing the setting must not update the login item") }
+        )
+
+        XCTAssertEqual(statusChecks, 0)
+
+        setting.refreshStatus()
+
+        XCTAssertEqual(statusChecks, 1)
+        XCTAssertTrue(setting.isEnabled)
+    }
+
     func testFailedChangeRollsBackWithoutMakingASecondSystemCall() {
         let systemEnabled = false
         var requestedValues: [Bool] = []
@@ -40,21 +58,6 @@ final class LaunchAtLoginSettingTests: XCTestCase {
 
         XCTAssertTrue(setting.isEnabled)
         XCTAssertNil(setting.errorMessage)
-    }
-
-    func testRefreshStatusReflectsExternalChangesWithoutUpdatingTheLoginItem() {
-        var systemEnabled = false
-        var requestedValues: [Bool] = []
-        let setting = LaunchAtLoginSetting(
-            currentStatus: { systemEnabled },
-            setEnabled: { requestedValues.append($0) }
-        )
-
-        systemEnabled = true
-        setting.refreshStatus()
-
-        XCTAssertTrue(setting.isEnabled)
-        XCTAssertTrue(requestedValues.isEmpty)
     }
 
     func testRefreshStatusClearsStaleErrorAfterExternalChange() {

@@ -5,7 +5,7 @@ import XCTest
 @MainActor
 final class AddAccountFlowTests: XCTestCase {
     func testFailedSignInCanBeRetriedAndAddsTheAccount() async throws {
-        let store = makeStore()
+        let store = makeAccountStore()
         var attempts = 0
         let flow = AddAccountFlow(store: store, openURL: { _ in }) { _, _, _, _ in
             attempts += 1
@@ -26,8 +26,8 @@ final class AddAccountFlowTests: XCTestCase {
     }
 
     func testSigningInAgainReplacesTheSignInAndAddsNoAccount() async throws {
-        let store = makeStore()
-        let account = store.add(kind: .claude, label: "Personal", credential: .oauth(OAuthTokens(accessToken: "old")))
+        let store = makeAccountStore()
+        let account = try store.add(kind: .claude, label: "Personal", credential: .oauth(OAuthTokens(accessToken: "old")))
         var replaced: [(AccountCredential, String)] = []
         let flow = AddAccountFlow(
             store: store,
@@ -48,8 +48,8 @@ final class AddAccountFlowTests: XCTestCase {
 
     func testAPIKeyIsSavedUnderTheTypedName() async throws {
         let vault = InMemoryCredentialVault()
-        let store = makeStore(vault: vault)
-        let http = RoutingHTTPClient { _ in HTTPResponse(statusCode: 200, headers: [:], body: Data(OpenRouterFixtures.standardKey.utf8)) }
+        let store = makeAccountStore(vault: vault)
+        let http = RoutingHTTPClient { _ in .json(OpenRouterFixtures.standardKey) }
         let flow = AddAccountFlow(store: store, openURL: { _ in }) { kind, _, _, _ in APIKeyLogin(kind: kind, http: http) }
         flow.choose(.openrouter)
         XCTAssertFalse(flow.isWorking)
@@ -66,8 +66,8 @@ final class AddAccountFlowTests: XCTestCase {
     }
 
     func testARejectedAPIKeyIsNotAdded() async throws {
-        let store = makeStore()
-        let http = RoutingHTTPClient { _ in HTTPResponse(statusCode: 401, headers: [:], body: Data()) }
+        let store = makeAccountStore()
+        let http = RoutingHTTPClient { _ in .status(401) }
         let flow = AddAccountFlow(store: store, openURL: { _ in }) { kind, _, _, _ in APIKeyLogin(kind: kind, http: http) }
         flow.choose(.openrouter)
 
@@ -79,9 +79,44 @@ final class AddAccountFlowTests: XCTestCase {
         XCTAssertTrue(store.accounts.isEmpty)
     }
 
+    func testOpenCodeWaitsForAChoiceAndChecksTheKeyBeforeSaving() async throws {
+        let vault = InMemoryCredentialVault()
+        let store = makeAccountStore(vault: vault)
+        let http = RoutingHTTPClient { request in
+            request.headers["Authorization"] == "Bearer valid" ? .json(ProviderFixtures.openCodeUsage) : .status(401)
+        }
+        let key = ProviderAuthMethod.apiKey(keyPage: try XCTUnwrap(URL(string: "https://opencode.ai/console")))
+        let flow = AddAccountFlow(store: store, openURL: { _ in XCTFail("Unexpected browser") }) { kind, method, _, _ in
+            XCTAssertEqual(method, key)
+            return APIKeyLogin(kind: kind, http: http)
+        }
+        flow.choose(.opencodeGo)
+        XCTAssertNil(flow.method)
+        XCTAssertFalse(flow.isWorking)
+        XCTAssertEqual(ProviderKind.opencodeGo.authMethods, [.oauth, key])
+        XCTAssertTrue(ProviderLoginCatalog.login(for: .opencodeGo, method: .oauth, organization: "", domain: .github) is OpenCodeLogin)
+        XCTAssertTrue(ProviderLoginCatalog.login(for: .opencodeGo, method: key, organization: "", domain: .github) is APIKeyLogin)
+
+        flow.choose(key)
+        XCTAssertFalse(flow.canAddKey)
+        flow.apiKey = "invalid"
+        flow.addKey()
+        try await waitUntil { flow.errorMessage != nil }
+        XCTAssertEqual(flow.errorMessage, "OpenCode rejected the API key.")
+        XCTAssertTrue(store.accounts.isEmpty)
+
+        flow.apiKey = " valid "
+        flow.addKey()
+        try await waitUntil { flow.isFinished }
+        let account = try XCTUnwrap(store.accounts.first)
+        XCTAssertEqual(account.label, "OpenCode Account")
+        XCTAssertEqual(try vault.load(account.id), .apiKey("valid"))
+        XCTAssertEqual(http.requests.map(\.url), [OpenCodeUsageClient.usageURL, OpenCodeUsageClient.usageURL])
+    }
+
     func testCopilotAsksForAMethodAndOrganizationBillingAddsTheOrganization() async throws {
         let vault = InMemoryCredentialVault()
-        let store = makeStore(vault: vault)
+        let store = makeAccountStore(vault: vault)
         var started: [(ProviderAuthMethod, String)] = []
         let flow = AddAccountFlow(store: store, openURL: { _ in }) { _, method, organization, _ in
             started.append((method, organization))
@@ -112,15 +147,15 @@ final class AddAccountFlowTests: XCTestCase {
     }
 
     func testBackStopsTheSignInAndReturnsToTheListWithTheProviderSelected() async throws {
-        let store = makeStore()
+        let store = makeAccountStore()
         let url = try XCTUnwrap(URL(string: "https://example.com/authorize"))
-        let cancelled = CancellationFlag()
+        let cancelled = TestSwitch(false)
         let flow = AddAccountFlow(store: store, openURL: { _ in }) { _, _, _, _ in
             StubLogin(prompt: .browser(url, acceptsPastedCode: true)) { _ in
                 do {
                     try await Task.sleep(for: .seconds(30))
                 } catch {
-                    await cancelled.set()
+                    cancelled.value = true
                     throw error
                 }
                 return ("late", .oauth(OAuthTokens(accessToken: "access")))
@@ -139,18 +174,15 @@ final class AddAccountFlowTests: XCTestCase {
         XCTAssertFalse(flow.isWorking)
         XCTAssertEqual(flow.pastedCode, "")
         XCTAssertFalse(flow.isFinished)
-        for _ in 0..<200 where !(await cancelled.isSet) {
-            try await Task.sleep(for: .milliseconds(10))
-        }
-        let loginWasCancelled = await cancelled.isSet
-        XCTAssertTrue(loginWasCancelled, "back() left the sign-in running")
+        try await waitUntil { cancelled.value }
+        XCTAssertTrue(cancelled.value, "back() left the sign-in running")
         XCTAssertNil(flow.errorMessage)
         XCTAssertFalse(flow.isFinished)
         XCTAssertTrue(store.accounts.isEmpty)
     }
 
     func testTheBrowserOpensOnceEachTimeASignInAttemptAsksForIt() async throws {
-        let store = makeStore()
+        let store = makeAccountStore()
         let url = try XCTUnwrap(URL(string: "https://example.com/authorize"))
         var opened: [URL] = []
         var attempts = 0
@@ -175,29 +207,26 @@ final class AddAccountFlowTests: XCTestCase {
         XCTAssertEqual(opened, [url, url], "the new attempt's prompt opens the browser again")
     }
 
-    func testATokenPageOpensOnItsOwnAndThePastedTokenFinishesTheSignIn() async throws {
-        let store = makeStore()
-        let url = try XCTUnwrap(URL(string: "https://example.com/show-auth-token"))
+    func testAntigravityLeavesTheFirstBrowserOpenToTheCLI() async throws {
+        let url = try XCTUnwrap(URL(string: "https://accounts.google.com/o/oauth2/auth"))
         var opened: [URL] = []
-        let flow = AddAccountFlow(store: store, openURL: { opened.append($0) }) { _, _, _, _ in
-            StubLogin(prompt: .browserToken(url)) { input in
-                var iterator = input.makeAsyncIterator()
-                return ("token:\(await iterator.next() ?? "")", .oauth(OAuthTokens(accessToken: "key")))
+        let flow = AddAccountFlow(store: makeAccountStore(), openURL: { opened.append($0) }) { _, _, _, _ in
+            StubLogin(prompt: .browser(url, acceptsPastedCode: true)) { input in
+                var codes = input.makeAsyncIterator()
+                _ = await codes.next()
+                throw LoginError.cancelled
             }
         }
-        flow.choose(.claude)
+        defer { flow.cancel() }
+        flow.choose(.antigravity)
         try await waitUntil { flow.prompt != nil }
+        XCTAssertTrue(opened.isEmpty)
+        flow.openBrowser()
         XCTAssertEqual(opened, [url])
-        XCTAssertFalse(flow.canSubmitCode)
-
-        flow.pastedCode = "abc123"
-        flow.submitCode()
-        try await waitUntil { flow.isFinished }
-        XCTAssertEqual(store.accounts.map(\.label), ["token:abc123"])
     }
 
     func testTheDeviceCodePageOpensOnlyOnRequest() async throws {
-        let store = makeStore()
+        let store = makeAccountStore()
         let url = try XCTUnwrap(URL(string: "https://example.com/device"))
         var opened: [URL] = []
         let flow = AddAccountFlow(store: store, openURL: { opened.append($0) }) { _, _, _, _ in
@@ -216,7 +245,7 @@ final class AddAccountFlowTests: XCTestCase {
     }
 
     func testAHubErrorShowsOnlyAfterConnectAndClearsOnceTheUserTypes() async throws {
-        let flow = AddAccountFlow(store: makeStore(), connectHub: { _, _ in throw ProviderError.unavailable("Use https for hub.example.com.") })
+        let flow = AddAccountFlow(store: makeAccountStore(), connectHub: { _, _ in throw ProviderError.unavailable("Use https for hub.example.com.") })
         flow.chooseHub()
         flow.hubURL = "http://hub.example.com"
         flow.apiKey = "mgmt-key"
@@ -234,7 +263,7 @@ final class AddAccountFlowTests: XCTestCase {
     }
 
     func testAddKeyWhileSavingStartsNoSecondSave() async throws {
-        let store = makeStore()
+        let store = makeAccountStore()
         var started = 0
         let flow = AddAccountFlow(store: store, openURL: { _ in }) { _, _, _, _ in
             started += 1
@@ -250,30 +279,5 @@ final class AddAccountFlowTests: XCTestCase {
         try await waitUntil { flow.isFinished }
         XCTAssertEqual(started, 1)
         XCTAssertEqual(store.accounts.map(\.label), ["key"])
-    }
-
-    private func makeStore(vault: InMemoryCredentialVault = InMemoryCredentialVault()) -> AccountStore {
-        let defaults = isolatedDefaults()
-        return AccountStore(defaults: defaults, vault: vault)
-    }
-}
-
-private actor CancellationFlag {
-    private(set) var isSet = false
-    func set() { isSet = true }
-}
-
-private struct StubLogin: ProviderLogin {
-    var prompt: LoginPrompt?
-    let finish: @Sendable (AsyncStream<String>) async throws -> (label: String, credential: AccountCredential)
-
-    init(prompt: LoginPrompt? = nil, finish: @escaping @Sendable (AsyncStream<String>) async throws -> (label: String, credential: AccountCredential)) {
-        self.prompt = prompt
-        self.finish = finish
-    }
-
-    func login(prompt show: @Sendable (LoginPrompt) async -> Void, pastedCode: AsyncStream<String>) async throws -> (label: String, credential: AccountCredential) {
-        if let prompt { await show(prompt) }
-        return try await finish(pastedCode)
     }
 }

@@ -7,24 +7,31 @@ enum DashboardCommand: Equatable {
     case rename(String)
     case editAccount(String)
     case shareScreenshot([String])
-    case setPinned(String, Bool)
-    case signInAgain(String)
+    /// Each metric in one step, such as every account's copy of a unified limit.
+    case showInMenuBar([String], Bool)
+    case hide([String])
+    case unifyAccounts(ProviderKind, Bool)
 }
 
 struct DashboardMenuItem: Equatable {
     let title: String
     var command: DashboardCommand?
     var systemImage: String?
+    /// A setting's item, with a checkmark while it's on.
+    var isChecked: Bool?
 }
 
 enum DashboardMenus {
     typealias Sections = [[DashboardMenuItem]]
 
     static func provider(_ family: DashboardFamily) -> Sections {
-        [
-            [DashboardMenuItem(title: "Refresh", command: .refresh(family.accounts.map(\.id)))],
-            [DashboardMenuItem(title: "Manage Accounts…", command: .manageAccounts)],
-            [DashboardMenuItem(title: "Share Screenshot", command: .shareScreenshot(family.accounts.map(\.id)))],
+        let unify = family.accountIDs.count > 1 && ProviderKind.unifiable.contains(family.provider.kind) ? [DashboardMenuItem(
+            title: String(localized: "Unify Multiple Accounts"), command: .unifyAccounts(family.provider.kind, !family.isUnified), isChecked: family.isUnified
+        )] : []
+        return [
+            [DashboardMenuItem(title: String(localized: "Refresh"), command: .refresh(family.accountIDs))],
+            [DashboardMenuItem(title: String(localized: "Manage Accounts…"), command: .manageAccounts)] + unify,
+            [DashboardMenuItem(title: String(localized: "Share Screenshot"), command: .shareScreenshot(family.accounts.map(\.id)))],
             links(family.provider),
         ].filter { !$0.isEmpty }
     }
@@ -33,23 +40,23 @@ enum DashboardMenus {
         provider.links.map { DashboardMenuItem(title: $0.label, command: .open($0.url)) }
     }
 
-    static func pin(_ metricID: String, pinned: Bool) -> DashboardMenuItem {
-        pinned
-            ? DashboardMenuItem(title: "Unpin", command: .setPinned(metricID, false), systemImage: "pin.slash")
-            : DashboardMenuItem(title: "Pin", command: .setPinned(metricID, true), systemImage: "pin")
+    static func metric(_ metricIDs: [String], inMenuBar: Bool) -> [DashboardMenuItem] {
+        [
+            DashboardMenuItem(title: String(localized: "Show in Menu Bar"), command: .showInMenuBar(metricIDs, !inMenuBar), isChecked: inMenuBar),
+            DashboardMenuItem(title: String(localized: "Hide"), command: .hide(metricIDs), systemImage: "eye.slash"),
+        ]
     }
 
-    /// `canSignInAgain` for an account signed in through a browser here, not a key or a hub's login.
-    static func account(_ account: DashboardAccount, status: String?, canSignInAgain: Bool = false) -> Sections {
+    static func account(_ account: DashboardAccount, status: String?) -> Sections {
         [
             status.map { [DashboardMenuItem(title: $0)] } ?? [],
             [
-                DashboardMenuItem(title: "Refresh", command: .refresh([account.id])),
-                DashboardMenuItem(title: "Rename", command: .rename(account.id)),
-                DashboardMenuItem(title: "Edit Account…", command: .editAccount(account.id)),
-            ] + (canSignInAgain ? [DashboardMenuItem(title: "Sign In Again…", command: .signInAgain(account.id))] : []),
-            [DashboardMenuItem(title: "Share Screenshot", command: .shareScreenshot([account.id]))],
-            account.provider.organizationBillingPage.map { [DashboardMenuItem(title: "Organization Billing", command: .open($0))] } ?? [],
+                DashboardMenuItem(title: String(localized: "Refresh"), command: .refresh([account.id])),
+                DashboardMenuItem(title: String(localized: "Rename"), command: .rename(account.id)),
+                DashboardMenuItem(title: String(localized: "Edit Account…"), command: .editAccount(account.id)),
+            ],
+            [DashboardMenuItem(title: String(localized: "Share Screenshot"), command: .shareScreenshot([account.id]))],
+            account.provider.organizationBillingPage.map { [DashboardMenuItem(title: String(localized: "Organization Billing"), command: .open($0))] } ?? [],
         ].filter { !$0.isEmpty }
     }
 }
@@ -63,16 +70,23 @@ struct DashboardMenu: View {
             if index > 0 { Divider() }
             ForEach(sections[index].indices, id: \.self) { item in
                 let entry = sections[index][item]
-                Button {
-                    if let command = entry.command { perform(command) }
-                } label: {
-                    if let systemImage = entry.systemImage {
-                        Label(entry.title, systemImage: systemImage)
-                    } else {
-                        Text(entry.title)
+                if let isChecked = entry.isChecked {
+                    Toggle(entry.title, isOn: Binding(
+                        get: { isChecked },
+                        set: { _ in if let command = entry.command { perform(command) } }
+                    ))
+                } else {
+                    Button {
+                        if let command = entry.command { perform(command) }
+                    } label: {
+                        if let systemImage = entry.systemImage {
+                            Label(entry.title, systemImage: systemImage)
+                        } else {
+                            Text(entry.title)
+                        }
                     }
+                    .disabled(entry.command == nil)
                 }
-                .disabled(entry.command == nil)
             }
         }
     }

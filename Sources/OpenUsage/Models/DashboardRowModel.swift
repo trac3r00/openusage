@@ -6,7 +6,7 @@ struct DashboardRowModel: Equatable {
         case value(String, detail: String? = nil, severity: WidgetData.MeterSeverity = .normal)
     }
 
-    let label: String
+    var label: String
     let mark: Mark
     /// Clock times run wider than countdowns, so they get the wider reset lane.
     var showsClockTimes = false
@@ -34,7 +34,7 @@ extension WidgetData {
                 severity: severity,
                 value: valueText,
                 reset: compactResetText(now: now),
-                isUsedUp: meterState(now: now) == .spent
+                isUsedUp: isSpent
             ),
             showsClockTimes: resetDisplayMode == .absolute,
             paceMark: paceMark(now: now)
@@ -46,25 +46,20 @@ extension WidgetData {
         hasMeterStyleToggle ? "\(valueText) \(displayMode.label.lowercased())" : valueText
     }
 
-    func compactResetText(now: Date = Date()) -> String? {
-        guard hasData, let resetsAt, !isFreshSessionWindow(now: now) else { return nil }
+    func compactResetText(now: Date) -> String? {
+        guard hasData, let resetsAt, !isFreshSessionWindow else { return nil }
         guard resetsAt.timeIntervalSince(now) > 0 else { return Formatters.imminent }
         return Self.resetReading(resetsAt, as: resetDisplayMode, now: now)
     }
 
-    /// The other reading of the reset, then about how much it gives back: everything used so far, though
-    /// usage keeps moving until it lands.
-    func resetTooltip(now: Date = Date()) -> String? {
-        guard hasData, let resetsAt, !isFreshSessionWindow(now: now), resetsAt.timeIntervalSince(now) > 0,
-              let reading = Self.resetReading(resetsAt, as: resetDisplayMode == .relative ? .absolute : .relative, now: now)
-        else { return nil }
-        guard isBounded, used.isFinite, used > 0 else { return reading }
-        return "\(reading) · ~\(MetricFormatter.number(used, kind: kind, style: .row, currencyCode: currencyCode)) back"
+    func resetTooltip(now: Date) -> String? {
+        guard hasData, let resetsAt, !isFreshSessionWindow, resetsAt.timeIntervalSince(now) > 0 else { return nil }
+        return Self.resetReading(resetsAt, as: resetDisplayMode == .relative ? .absolute : .relative, now: now)
     }
 
     private static func resetReading(_ resetsAt: Date, as mode: ResetDisplayMode, now: Date) -> String? {
         switch mode {
-        case .relative: Formatters.compactDuration(resetsAt.timeIntervalSince(now))
+        case .relative: Formatters.duration(from: now, to: resetsAt)
         case .absolute: Formatters.compactClock(resetsAt, now: now)
         }
     }

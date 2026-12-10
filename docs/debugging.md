@@ -14,6 +14,31 @@
 - Only one dev build runs at a time. If one from another folder is running, `run` and `verify` fail
   and print its path.
 
+## Sample Data (Development Only)
+
+The local build script stages `dist/OpenUsage.app` and `dist/OpenUsage Demo.app`. In the normal dev
+app, turn on **Settings → Advanced → Development → Sample Data**. The switch restarts in the isolated
+demo app. Turn it off to restart the normal dev app with its existing accounts and settings.
+
+- Each launch draws a random seed, shown beside **Demo Data** in the footer. The seed picks every
+  provider's account count and names, which limits show, their usage, and their resets.
+- Every seed shows at least one Warning, Critical, Burning Fast, Used Up, empty balance, Use It or
+  Lose It, and account notice. Limits reset between the next hour and the next week. Rate-limit
+  resets expire between the next hour and four months out.
+- Sample rate-limit resets can be spent, and spending one sends nothing. ChatGPT's are Full Resets,
+  and Z.ai's alternate Session and Weekly. A sample Claude account's go by their count: one is a
+  Weekly Reset, two are Fable Resets, and three are a Weekly Reset and two Fable Resets.
+- **Reshuffle**, under Development in the demo app, swaps in a new seed's accounts without a restart.
+- To reproduce a seed, launch the demo with it:
+  `open "dist/OpenUsage Demo.app" --args -DemoSeed 4242`.
+- The demo uses `com.robinebers.openusage.dev.demo` and memory-only credential vaults. Its accounts,
+  layout, and settings reset at each launch. It never reads or changes the normal dev app's or the
+  installed app's accounts, settings, or Keychain items.
+- Usage reads and hub calls are blocked, and telemetry is off. Add Account still runs the provider's
+  real sign-in; the new account then shows sample usage.
+- The script passes `OPENUSAGE_DEVELOPMENT` only for local development identities. Releases and the
+  downloaded Test Build DMGs do not include Sample Data, and CI checks that release binaries don't.
+
 ## Read the logs
 
 OpenUsage logs through unified logging under the subsystem `OpenUsage`, with categories such as
@@ -33,10 +58,5 @@ log show --last 2h --predicate 'subsystem == "OpenUsage" AND category == "refres
 
 ## Tests
 
-```sh
-script/test_quiet.sh
-script/test_quiet.sh --filter CursorTokenRefreshTests
-```
-
-The script runs the suite niced, keeps it from taking the keyboard or the screen, and fails the run if
-a test process came to the front.
+See [AGENTS.md](../AGENTS.md#running--testing-changes). The dashboard copy test uses its own pasteboard so
+you can keep copying and pasting while it runs.

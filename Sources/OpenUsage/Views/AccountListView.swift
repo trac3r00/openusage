@@ -4,12 +4,8 @@ struct AccountListView: View {
     @Environment(AppContainer.self) private var container
     @Environment(LayoutStore.self) private var layout
     @Environment(PopoverState.self) private var popover
-    @Environment(WidgetDataStore.self) private var dataStore
-    let reorderSpaceName: String
     @Binding var reorderLift: ReorderLift?
     let frameStore: ReorderFrameStore
-
-    @State private var activeProviderID: String?
 
     var body: some View {
         let providers = directProviders
@@ -28,7 +24,7 @@ struct AccountListView: View {
             if !hubs.isEmpty {
                 VStack(spacing: 0) {
                     ForEach(hubs) { hub in
-                        CLIProxyHubRow(hub: hub) { withAnimation(Motion.navigation) { popover.customizeHubID = hub.id } }
+                        CLIProxyHubRow(hub: hub) { popover.customizeHubID = hub.id }
                     }
                 }
                 .cardSurface()
@@ -47,28 +43,18 @@ struct AccountListView: View {
         AccountListRow(
             provider: provider,
             grip: { ReorderGrip().highPriorityGesture(accountDragGesture(for: provider)) },
-            onOpen: { withAnimation(Motion.navigation) { popover.customizeProviderID = provider.id } },
-            needsSignIn: dataStore.needsSignIn(provider.id)
+            onOpen: { popover.customizeProviderID = provider.id }
         )
-        .opacity(activeProviderID == provider.id ? 0 : 1)
-        .reorderFrame(id: provider.id, in: .named(reorderSpaceName))
+        .opacity(reorderLift?.id == provider.id ? 0 : 1)
+        .reorderFrame(id: provider.id)
     }
 
     private func accountDragGesture(for provider: Provider) -> some Gesture {
         reorderDragGesture(
             id: provider.id,
-            coordinateSpaceName: reorderSpaceName,
             frameStore: frameStore,
-            active: $activeProviderID,
             lift: $reorderLift,
-            makeLift: { value in
-                ReorderLift.make(
-                    id: provider.id,
-                    preview: AnyView(AccountListRow(provider: provider, grip: { ReorderGrip() }).liftedRowSurface()),
-                    value: value,
-                    frames: frameStore.frames
-                )
-            },
+            preview: { AccountListRow(provider: provider, grip: { ReorderGrip() }).liftedRowSurface() },
             orderedIDs: { directProviders.map(\.id) },
             reorder: { layout.reorderProvider(dragged: provider.id, target: $0) }
         )

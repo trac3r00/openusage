@@ -9,7 +9,7 @@ enum AddAccountChoice: Hashable {
     case cliproxyHub
 
     static var all: [AddAccountChoice] {
-        ProviderKind.allCases.map(AddAccountChoice.provider) + (CLIProxyHub.isEnabled ? [.cliproxyHub] : [])
+        ProviderKind.allCases.map(AddAccountChoice.provider) + [.cliproxyHub]
     }
 }
 
@@ -153,7 +153,7 @@ final class AddAccountFlow {
 
     func openBrowser() {
         switch prompt {
-        case .browser(let url, _), .browserToken(let url): openURL(url)
+        case .browser(let url, _): openURL(url)
         case .deviceCode(_, let url): openURL(url)
         case nil: break
         }
@@ -212,6 +212,7 @@ final class AddAccountFlow {
                     prompt: { prompt in await self.show(prompt) },
                     pastedCode: input
                 )
+                defer { store.finishSignIn(result.credential, cli: (login as? AntigravityLogin)?.cli) }
                 guard !Task.isCancelled else { return }
                 if let accountSignedInAgain {
                     try await replaceCredential(result.credential, accountSignedInAgain.cardID)
@@ -230,10 +231,7 @@ final class AddAccountFlow {
     private func show(_ prompt: LoginPrompt) {
         guard !Task.isCancelled else { return }
         self.prompt = prompt
-        switch prompt {
-        case .browser(let url, _), .browserToken(let url): openURL(url)
-        case .deviceCode: break
-        }
+        if provider != .antigravity, case .browser(let url, _) = prompt { openURL(url) }
     }
 
     private func save(
@@ -241,13 +239,10 @@ final class AddAccountFlow {
     ) throws {
         try store.checkForDuplicate(result.credential, kind: kind, organization: organization)
         let name = accountName.trimmed
-        let account = store.add(
+        try store.add(
             kind: kind, label: name.isEmpty ? result.label : name, organization: organization, domain: domain,
             credential: result.credential
         )
-        guard store.accounts.contains(where: { $0.id == account.id }) else {
-            return fail(store.lastError ?? "The account could not be saved.")
-        }
         finish()
     }
 
@@ -265,8 +260,4 @@ final class AddAccountFlow {
         isWorking = false
         errorMessage = message
     }
-}
-
-private extension String {
-    var trimmed: String { trimmingCharacters(in: .whitespacesAndNewlines) }
 }

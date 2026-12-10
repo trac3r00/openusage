@@ -1,14 +1,18 @@
 # OpenUsage
 
 Track your AI coding subscriptions from the macOS menu bar.
+The dashboard opens above the current app’s windows.
 
-OpenUsage shows how much of each AI plan you've used: session and weekly limits, credits, and
-balances, all in one panel. The limits closest to running out sit right in the menu bar.
+See what needs attention on **Priority**. Open **All Usage** for every account, limit, and balance.
+Click **Customize** to choose [menu bar](docs/menu-bar.md) readings by account and drag them
+into order. Hidden readings keep their settings, even when you [unify accounts](docs/dashboard.md#unify-multiple-accounts).
 
-| | Light | Dark |
-| --- | --- | --- |
-| **Priority** | <img src="assets/priority-light.jpg" alt="OpenUsage Priority tab in light mode, with pinned limits, limits running out, and a used-up limit" width="400"> | <img src="assets/priority-dark.jpg" alt="OpenUsage Priority tab in dark mode, with pinned limits, limits running out, and a used-up limit" width="400"> |
-| **All Usage** | <img src="assets/all-usage-light.jpg" alt="OpenUsage All Usage tab in light mode, with Claude, ChatGPT, and Cursor usage" width="400"> | <img src="assets/all-usage-dark.jpg" alt="OpenUsage All Usage tab in dark mode, with Claude, ChatGPT, and Cursor usage" width="400"> |
+Upgrading from 0.8.1? [Priority pins for your current accounts carry over](docs/menu-bar.md#upgrading-from-081).
+The beta keeps a separate layout so you can go back.
+
+| All Usage | Customize |
+| --- | --- |
+| <img src="assets/menu-bar-all.png" alt="Claude, ChatGPT and Grok Build readings in All Usage" width="340"> | <img src="assets/menu-bar-customize.png" alt="Claude Session, Claude Weekly and Grok Build Credits checked for the menu bar" width="340"> |
 
 ## Installation
 
@@ -29,19 +33,19 @@ The app updates itself with signed, notarized [Sparkle](docs/updates.md) updates
 
 - **[Claude](docs/providers.md#claude)**: session, weekly, model limits, extra usage (Enterprise spend), rate-limit resets
 - **[ChatGPT](docs/providers.md#chatgpt)**: session, weekly, Spark, extra usage, credit limit, rate-limit resets, daily tokens
-- **[Cursor](docs/providers.md#cursor)**: total usage, model usage, extra usage, requests, credits, daily spend and tokens
-- **[Antigravity](docs/providers.md#antigravity)**: Gemini and Claude quotas
+- **[Grok Build](docs/providers.md#grok-build)**: total usage, model usage, extra usage, requests, credits, daily spend and tokens
+- **[Amp](docs/providers.md#amp)**: agent usage, orb hours, Amp Free, credits
+- **[Antigravity](docs/providers.md#antigravity)**: Gemini, Argon, and Claude/GPT limits via `agy` 1.5.22 or later.
+  Manual refreshes reuse each account's private CLI profile.
 - **[Copilot](docs/providers.md#copilot)**: credits, extra usage, chat, completions, organization billing, GitHub Enterprise on GHE.com
 - **[Devin](docs/providers.md#devin)**: daily and weekly quota, extra usage
 - **[Grok](docs/providers.md#grok)**: weekly limit, extra usage
 - **[Muse Code](docs/providers.md#muse-code)**: session, weekly
 - **[Ollama](docs/providers.md#ollama)**: session, weekly, monthly, extra usage, daily usage and tokens
-- **[OpenCode](docs/providers.md#opencode)**: session, weekly, monthly
+- **[OpenCode](docs/providers.md#opencode)**: session, weekly, monthly via Console sign-in or a Go API key
 - **[OpenRouter](docs/providers.md#openrouter)**: balance, spend, key limit, budget
-- **[Anthropic API](docs/providers.md#anthropic-api)**: Claude Console organization spend and tokens, daily
-- **[Mistral](docs/providers.md#mistral)**: Vibe and API monthly quotas, pay-as-you-go status
 - **[Z.ai](docs/providers.md#zai)**: session, weekly, web searches, rate-limit resets
-- **[CLIProxyAPI hubs](docs/cliproxyapi.md)**: every Claude, ChatGPT, Antigravity, Devin, and Grok login on
+- **[CLIProxyAPI hubs](docs/cliproxyapi.md)**: every Claude, ChatGPT, Devin, and Grok login on
   a [CLIProxyAPI](https://github.com/router-for-me/CLIProxyAPI) server
 
 Add your accounts from the app's Accounts screen. OpenUsage never reads other tools' credentials,
@@ -50,42 +54,30 @@ files, or logs. See [Accounts](docs/accounts.md). Coming from 0.7.x? See
 
 ## Features
 
-- **Menu bar.** The limits closest to running out, at a glance.
+- **Menu bar.** Show up to three accounts by default. The [starting readings](docs/menu-bar.md#what-appears)
+  follow your plan. For example, a Claude account with only Weekly shows Weekly on its own.
+  Change **Max Accounts Shown** or **Show Priority Only** in [Settings → Display](docs/settings.md#menu-bar).
+  Uncheck every reading in **Customize** for just the app icon.
 - **Priority.** What's running low, what's used up, and which accounts need you.
 - **All Usage.** Every account and limit in one place, with resets, your pace, and an optional mark
   where an even pace would be.
-- **Your layout.** Pin the metrics you care about, hide the rest, and drag everything into your order.
-- **Rate-limit resets.** See and spend Claude and ChatGPT resets. Claude names the limit each reset
-  refills before you spend it, when Anthropic reports it.
-- **Total Spend (personal build).** A ring at the top of the dashboard with combined spend or tokens
-  per provider for Today, Yesterday, or 30 Days. Claude, ChatGPT, Grok, OpenCode, and Antigravity
-  figures are estimated from this Mac's local logs and public price lists, and Cursor's included-plan
-  events are priced from its reported token counts when on-demand charges are $0. See
-  [Total Spend](docs/dashboard.md#total-spend).
+- **Your layout.** Drag providers, accounts, and readings into order. Hide anything you don’t track.
+- **Unify multiple accounts.** Show your Claude or ChatGPT accounts as one card, with one bar per limit.
+- **Rate-limit resets.** See and spend Claude, ChatGPT, and Z.ai resets.
 - **Share.** Copy a picture of your usage to the clipboard.
 - **Notifications.** A heads-up before a limit runs out, or before a weekly limit resets with most of
   it unused.
 - **Priority limits.** Choose how much left turns a limit orange or red, see limits you're burning
   through too fast while they still have plenty left, and see limits about to reset mostly unused.
 - **Global shortcut.** Toggle the panel from anywhere.
+- **Languages.** Follows your macOS language; English and Simplified Chinese are supported.
 - **[Command line](docs/cli.md).** Your usage as JSON, for scripts and agents.
 - **[Automatic updates](docs/updates.md).** Signed, notarized updates, with an optional beta channel.
 - **[Proxy support](docs/proxy.md).** Route provider requests through a SOCKS5, HTTP, or HTTPS proxy.
 
 ## Documentation
 
-How everything works, in [docs/](docs/README.md):
-
-- [Dashboard](docs/dashboard.md)
-- [Accounts](docs/accounts.md) and [CLIProxyAPI hubs](docs/cliproxyapi.md)
-- [Providers](docs/providers.md)
-- [Menu bar](docs/menu-bar.md)
-- [Settings](docs/settings.md)
-- [Refreshing](docs/refreshing.md)
-- [Command line](docs/cli.md)
-- [Updates](docs/updates.md)
-- [Proxy](docs/proxy.md)
-- [Privacy](docs/privacy.md), including optional daily provider account counts
+How everything works is in [docs/](docs/README.md).
 
 ## License
 
@@ -97,23 +89,22 @@ How everything works, in [docs/](docs/README.md):
 <summary><strong>Build from source</strong></summary>
 
 ```sh
-swift build                 # debug build
-script/test_quiet.sh        # run the tests without them taking the keyboard or the screen
 ./script/build_and_run.sh   # build and launch the dev app from dist/
 ```
 
-`script/test_quiet.sh` takes `swift test` arguments such as `--filter`. The dev app has its own
-bundle identifier, so it runs beside an installed OpenUsage. See [debugging](docs/debugging.md).
+The dev app has its own bundle identifier, so it runs beside an installed OpenUsage. See
+[debugging](docs/debugging.md).
 
-To learn the code, read the [architecture overview](docs/architecture.md),
-[adding a provider](docs/adding-a-provider.md), and [AGENTS.md](AGENTS.md).
+[AGENTS.md](AGENTS.md) has the build and test commands and the conventions. To learn the code, read
+the [architecture overview](docs/architecture.md) and [adding a provider](docs/adding-a-provider.md).
 
 </details>
 
 <details>
 <summary><strong>Releasing</strong></summary>
 
-Push a `v*` tag on `main` to build, sign, notarize, and publish a release:
+Create the GitHub Release for the tag as a draft with its notes, then push a `v*` tag on `main` to
+build, sign, notarize, and publish it. A tag without a release that has notes fails before the build.
 
 - A plain tag (`v0.8.0`) ships to everyone.
 - A pre-release tag (`v0.8.0-beta.1`) ships to the beta channel.

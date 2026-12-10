@@ -7,7 +7,7 @@ struct HubDetailView: View {
     @Environment(AppContainer.self) private var container
     @Environment(LayoutStore.self) private var layout
     @Environment(PopoverState.self) private var popover
-    @State private var isConfirmingRemoval = false
+    @State private var removalError: String?
 
     var body: some View {
         if let hub = container.accounts.hubs.first(where: { $0.id == hubID }) {
@@ -25,14 +25,14 @@ struct HubDetailView: View {
                             VStack(spacing: 0) {
                                 ForEach(providers) { provider in
                                     AccountListRow(provider: provider, grip: { EmptyView() }) {
-                                        withAnimation(Motion.navigation) { popover.customizeProviderID = provider.id }
+                                        popover.customizeProviderID = provider.id
                                     }
                                 }
                             }
                             .cardSurface()
                         }
                         if unsupported > 0 {
-                            Text("\(CLIProxyHub.count(unsupported, "login")) OpenUsage doesn’t support yet")
+                            Text("^[\(unsupported) login](inflect: true) OpenUsage doesn’t support yet")
                                 .font(.callout)
                                 .foregroundStyle(.secondary)
                                 .padding(.horizontal, 12)
@@ -40,40 +40,30 @@ struct HubDetailView: View {
                     }
                 }
                 VStack(spacing: 0) {
-                    ReplaceKeyRow(field: "Management Key") { try await container.replaceHubKey($0, for: hubID) }
-                    removeRow(hub, accountCount: mirrored.count)
+                    ReplaceKeyRow(field: String(localized: "Management Key")) { try await container.replaceHubKey($0, for: hubID) }
+                    RemovalRow(
+                        title: "Remove Hub…",
+                        question: String(localized: "Remove the Hub at \(hub.host)?"),
+                        confirmation: "Remove Hub and ^[\(mirrored.count) Account](inflect: true)",
+                        message: "Its ^[\(mirrored.count) account](inflect: true) and its management key are deleted from this Mac. Nothing changes on the hub.",
+                        remove: removeHub
+                    )
                 }
                 .cardSurface()
+                if let removalError {
+                    ErrorText(removalError)
+                }
             }
             .frame(maxWidth: .infinity, alignment: .leading)
         }
     }
 
-    private func removeRow(_ hub: CLIProxyHub, accountCount: Int) -> some View {
-        Button(role: .destructive) {
-            isConfirmingRemoval = true
-        } label: {
-            Text("Remove Hub…")
-                .foregroundStyle(Color(nsColor: .systemRed))
-                .frame(maxWidth: .infinity, alignment: .leading)
-                .padding(.horizontal, 12)
-                .padding(.vertical, PanelMetrics.controlRowPadding)
-                .contentShape(Rectangle())
-        }
-        .buttonStyle(.plain)
-        .confirmationDialog(
-            "Remove the Hub at \(hub.host)?",
-            isPresented: $isConfirmingRemoval,
-            titleVisibility: .visible
-        ) {
-            Button("Remove Hub and \(CLIProxyHub.count(accountCount, "Account"))", role: .destructive) {
-                container.hubs.remove(hubID)
-                if !container.accounts.hubs.contains(where: { $0.id == hubID }) {
-                    withAnimation(Motion.navigation) { popover.customizeHubID = nil }
-                }
-            }
-        } message: {
-            Text("Its \(CLIProxyHub.count(accountCount, "account")) and its management key are deleted from this Mac. Nothing changes on the hub.")
+    private func removeHub() {
+        do {
+            try container.hubs.remove(hubID)
+            popover.customizeHubID = nil
+        } catch {
+            removalError = error.localizedDescription
         }
     }
 }

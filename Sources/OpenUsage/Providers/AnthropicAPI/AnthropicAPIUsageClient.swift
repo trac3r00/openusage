@@ -75,8 +75,8 @@ struct AnthropicAPIUsageClient: Sendable {
                 "User-Agent": "OpenUsage"
             ]
             if beta { headers["anthropic-beta"] = Self.betaHeader }
-            let response = try await LoginHTTP.get(url, using: http, headers: headers)
-            if ProviderError.isAuthFailure(response) { throw ProviderError.keyRejected(Self.rejectedKeyMessage) }
+            let response = try await http.get(url, headers: headers)
+            if ProviderError.isAuthFailure(response) { throw ProviderError.keyRejected(LocalizedStringResource(stringLiteral: Self.rejectedKeyMessage)) }
             guard (200..<300).contains(response.statusCode) else { throw ProviderError.failed(response) }
             bodies.append(response.body)
             let following = switch cursor {

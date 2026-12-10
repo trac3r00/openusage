@@ -129,8 +129,8 @@ final class AnthropicAPIUsageTests: XCTestCase {
         let usage = try await runtime.refreshAnthropicAPI(.apiKey("sk-ant-admin01-key"))
         let history = try XCTUnwrap(usage.history)
 
-        XCTAssertEqual(history.totals(over: .today)?[.spend], 4.25)
-        XCTAssertEqual(history.totals(over: .lastDays(30))?[.spend], 14.25)
+        XCTAssertEqual(UsageBreakdown(.today, in: history).totals[.spend], 4.25)
+        XCTAssertEqual(UsageBreakdown(.lastDays(30), in: history).totals[.spend], 14.25)
         XCTAssertNotNil(usage.spendHistories[ReportedSpendBreakdowns.claudeCode])
         XCTAssertNotNil(usage.spendHistories[ReportedSpendBreakdowns.apiKeys])
         let hourly = try XCTUnwrap(http.requests.first {
@@ -158,7 +158,8 @@ final class AnthropicAPIUsageTests: XCTestCase {
 
         let usage = try await runtime.refreshAnthropicAPI(.apiKey("sk-ant-admin01-key"))
 
-        XCTAssertEqual(usage.history?.totals(over: .lastDays(30))?[.spend], 0)
+        let history = try XCTUnwrap(usage.history)
+        XCTAssertEqual(UsageBreakdown(.lastDays(30), in: history).totals[.spend], 0)
     }
 
     func testARejectedKeyAsksForAnAdminKey() async throws {
@@ -168,7 +169,7 @@ final class AnthropicAPIUsageTests: XCTestCase {
             _ = try await runtime.refreshAnthropicAPI(.apiKey("sk-ant-api03-key"))
             XCTFail("a rejected key must fail the read")
         } catch {
-            XCTAssertEqual(error as? ProviderError, .keyRejected(AnthropicAPIUsageClient.rejectedKeyMessage))
+            XCTAssertEqual(error as? ProviderError, .keyRejected(LocalizedStringResource(stringLiteral: AnthropicAPIUsageClient.rejectedKeyMessage)))
         }
     }
 

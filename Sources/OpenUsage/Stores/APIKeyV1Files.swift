@@ -30,17 +30,16 @@ enum APIKeyV1Files {
                 do {
                     try await runtime.readSnapshot(using: .apiKey(key))
                     if !accounts.accounts.contains(where: { $0.kind == kind }) {
-                        let account = accounts.add(kind: kind, label: kind.displayName, credential: .apiKey(key))
-                        guard accounts.accounts.contains(where: { $0.id == account.id }) else {
+                        guard (try? accounts.add(kind: kind, label: kind.displayName, credential: .apiKey(key))) != nil else {
                             AppLog.warn(.config, "could not save the \(kind.displayName) key 0.7.x saved in \(file), trying again next launch")
                             continue
                         }
                         AppLog.notice(.config, "imported the \(kind.displayName) key 0.7.x saved in \(file)")
                     }
                 } catch ProviderError.keyRejected(let message) {
-                    AppLog.warn(.config, "skipped the \(kind.displayName) key 0.7.x saved in \(file): \(message)")
+                    AppLog.warn(.config, "skipped the \(kind.displayName) key 0.7.x saved in \(file): \(message.english)")
                 } catch {
-                    AppLog.warn(.config, "could not check the \(kind.displayName) key 0.7.x saved in \(file), trying again next launch: \(error.localizedDescription)")
+                    AppLog.warn(.config, "could not check the \(kind.displayName) key 0.7.x saved in \(file), trying again next launch: \(error.logDescription)")
                     continue
                 }
             }
@@ -60,13 +59,12 @@ enum APIKeyV1Files {
     /// The key 0.7.x's key editor wrote, as `{"apiKey": "…"}`.
     private static func key(at url: URL) -> String? {
         do {
-            let key = try JSONDecoder().decode(Saved.self, from: Data(contentsOf: url)).apiKey
-                .trimmingCharacters(in: .whitespacesAndNewlines)
+            let key = try JSONDecoder().decode(Saved.self, from: Data(contentsOf: url)).apiKey.trimmed
             return key.isEmpty ? nil : key
         } catch CocoaError.fileReadNoSuchFile {
             return nil
         } catch {
-            AppLog.warn(.config, "cannot read \(url.lastPathComponent), leaving it out: \(error.localizedDescription)")
+            AppLog.warn(.config, "cannot read \(url.lastPathComponent), leaving it out: \(error.logDescription)")
             return nil
         }
     }

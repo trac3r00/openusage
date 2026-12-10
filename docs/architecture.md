@@ -20,27 +20,29 @@ It uses Swift 6 with strict concurrency, and SwiftUI inside an AppKit status ite
 |---|---|
 | `AccountStore` | Accounts, CLIProxyAPI hubs, and the `CredentialVault`. |
 | `CLIProxyHubSync` | The reads that keep each hub's accounts in step with its logins. |
-| `LayoutStore` | Provider order, metric order, and undo history. |
+| `LayoutStore` | Order, hidden readings, menu bar selections and settings, and undo history. |
 | `PopoverState` | The popover's screen and sheets. |
-| `WidgetDataStore` | The latest snapshot per account, refresh errors, and display settings. |
+| `WidgetDataStore` | Each account's runtime and latest snapshot, refresh errors, and display settings. |
 | `AccountRenameStore` | Which account name is being edited. |
 | `TelemetryRecorder` | The daily ping and optional daily provider account counts. |
-| `HideFromScreenShareSetting` | The Hide From Screen Share switch. |
+| `HideFromScreenShareSetting` | The Privacy Mode switch. |
 
 Accounts are the source of truth. Every `AccountStore` change runs `AppContainer.syncAccounts`,
 which swaps the runtimes in place and refreshes new ones. The status item and panel are never rebuilt.
 
 ## Accounts and sign-in
 
-- `ProviderKind` (`Models/Account.swift`) lists the providers with their names, icons, links, and
-  auth methods.
-- `ProviderLogin` (`Services/ProviderLogin.swift`) is the sign-in contract. It drives a browser,
-  token-page, or device-code prompt and returns a label and a credential. `ProviderLoginCatalog`
-  maps each kind to its login.
-- Browser logins live in `Services/BrowserProviderLogins.swift`, device-code, Cursor, and API-key logins in
-  `Services/DeviceProviderLogins.swift`, and Devin's in `Providers/Devin/DevinLogin.swift`.
-- `CredentialVault` (`Services/AccountCredentialVault.swift`) keeps one credential per account in
-  the app's Keychain service.
+- `ProviderKind` (`Models/Account.swift`) lists the providers with their names, links, and auth
+  methods.
+- `ProviderLogin` (`Services/ProviderLogin.swift`) is the sign-in contract. It shows a browser or
+  device-code prompt, takes what the user pastes, and returns the account's name and a credential.
+  `ProviderLoginCatalog` maps each kind to its login.
+- Claude's and ChatGPT's logins live in `Services/BrowserProviderLogins.swift`. Device-code, Grok
+  Build, and API-key logins and the catalog live in `Services/DeviceProviderLogins.swift`. Devin's
+  and Antigravity's live in their provider folders.
+- `CredentialVault` (`Services/AccountCredentialVault.swift`) keeps credentials in the app's Keychain
+  service. Antigravity stores a profile ID on the account. Google's CLI manages the sign-in in
+  that account's private profile. The dashboard and CLI use only snapshots from the current profile.
 
 A CLIProxyAPI hub (`Models/CLIProxyHub.swift`) is not a provider. Each supported login on a hub is an
 ordinary account of its provider. Its `HTTPClient` is a `HubTunnel`
@@ -49,39 +51,52 @@ own code runs unchanged.
 
 ## Usage
 
-`AccountProviderRuntime` (`Providers/AccountProviderRuntime.swift`) runs one account. It declares
-the account's metrics (`widgetDescriptors`), loads the credential, calls the usage client, maps the
-response to `MetricLine` values, and returns a `ProviderSnapshot`.
+`AccountProviderRuntime` (`Providers/AccountProviderRuntime.swift`) runs one account. It loads the
+credential, calls the usage client, maps the response to `MetricLine` values, and returns a
+`ProviderSnapshot`.
 
-Each `Providers/<Name>/` folder has a `<Name>UsageClient` for HTTP and a `<Name>UsageMapper` that
-maps the response. Token refresh and reset claims live there too, as runtime extensions.
+`Provider.widgetDescriptors` (`Providers/Provider+Descriptors.swift`) declares each provider's metrics
+once: their order, the English label that matches each to a reading's line, and what the command line
+exports for it. The dashboard, the sample data, and the command line all read it.
 
-`LayoutStore` keeps which metrics the user hid and their order. `WidgetDataStore` turns snapshots
-into data for the views.
+Provider folders usually pair an HTTP usage client with a mapper. Antigravity maps the JSON from
+`agy usage --json`. A login's token renewal (its `refresh` function) and a provider's reset claims
+(a runtime extension) live in the provider's folder.
+
+`WidgetDataStore` turns snapshots into data for the views. `LayoutPersistence` saves the layout
+under `openusage.layout.v3`. On first launch it copies the 0.8.1 layout and menu bar limit.
+It leaves `openusage.layout.v2`, `menuBarLimit`, and `menuBarAlwaysShows` untouched for downgrade.
 
 ## Refresh loop
 
 `AppContainer.startRefreshing` runs at launch and then every 5 minutes (`RefreshSetting.interval`).
 
-- Each pass refreshes accounts, checks quota notifications, and ticks telemetry.
+- Each pass reads the hub login lists that are due, refreshes accounts, checks quota notifications,
+  and ticks telemetry. Antigravity reads usage only at sign-in and on manual refresh.
 - An account is skipped if its snapshot is less than an interval old or it is in backoff
   (`RefreshBackoff`). Each account has a two-minute deadline.
 - Halfway between passes, `refreshHourlyReads` runs reads a provider must not get in the same burst
-  as usage, such as Claude's plan and reset grants.
-- ⌘R runs `refreshAll(force: true)`, which skips the cache and redoes the hourly reads.
+  as usage, such as Claude's plan. Claude's reset grants are read right after usage, at most hourly.
+- ⌘R runs `AppContainer.refreshNow`, which reads every hub's login list and then runs
+  `refreshAll(force: true)`. That skips the cache and redoes the hourly reads.
 
 ## Command line
 
 `OpenUsageCLI` finds the app bundle it ships inside and hands off to `UsageReader`, which reads
 the stored accounts and the snapshot cache. `LimitsEnvelope` writes the `openusage.limits.v2`
-JSON. The command never refreshes and never opens the Keychain.
+JSON from each account's metric declarations. The command never refreshes and never opens the Keychain.
 
 ## Views
 
 - `StatusItemController` (`App/StatusItemController.swift`) owns the `NSStatusItem` and the
-  `MenuBarPanel` that hosts `DashboardView`.
-- `PriorityBoard` (`Models/PriorityBoard.swift`) ranks accounts for both the Priority tab and the
-  menu bar, so the two always agree.
+  `MenuBarPanel` that hosts `DashboardView`. The panel restores its window level after
+  AppKit’s `makeKeyAndOrderFront` call.
+- `PriorityBoard` ranks readings for the Priority tab. `MenuBarContentBuilder` takes selected
+  readings in All Usage order, optionally filters them by the same `PriorityItem.Reason` rules,
+  then applies the account limit. `MenuBarStripLayout` pairs readings within each account and fits them
+  between the status button’s right edge and the notch or screen edge.
+- `WidgetGroupedListView` shows All Usage. During menu bar customization it presents the same
+  cards with checkboxes and drag handles. `LayoutStore` saves selections and order.
 - `DashboardView` switches between the dashboard (`DashboardContentView`), Accounts
   (`AccountsView`, `AccountListView`, `AccountDetailView`, `HubDetailView`), and
   `SettingsScreen`.

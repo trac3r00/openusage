@@ -2,7 +2,7 @@ import Foundation
 
 struct WidgetData: Hashable {
     static let noDataValue = "—"
-    static let noDataDetail = "No data"
+    static let noDataDetail = String(localized: "No data")
 
     var title: String
     let kind: MetricKind
@@ -20,22 +20,15 @@ struct WidgetData: Hashable {
     var unboundedValueWord: String?
     var hasData: Bool = true
     var values: [MetricValue] = []
-    var sessionStartSignal: SessionStartSignal?
+    /// A missing reset date is the fresh signal: by the time a row carries one, a reset instant
+    /// means the window started. Claude's five-hour block is created by the first message, so it
+    /// simply reports no `resets_at` until then; OpenCode does report a placeholder for an untouched
+    /// window, which `OpenCodeUsageMapper` drops at capture time. Zero usage is NOT trusted here:
+    /// both APIs report utilization in whole percents, so an in-flight window under 1% also reads
+    /// 0 — the reset date is what tells the two apart.
+    var startsOnFirstUse = false
     var showsPaceMarks = true
 
-    enum SessionStartSignal: Hashable {
-        /// Zero usage is the fresh signal. Antigravity reports a reset instant even for an untouched
-        /// window and its mapper rounds the fresh pool's fraction-derived percent to 0, so `used == 0`
-        /// is what marks the window as fresh.
-        case zeroUsage
-        /// A missing reset date is the fresh signal: by the time a row carries one, a reset instant
-        /// means the window started. Claude's five-hour block is created by the first message, so it
-        /// simply reports no `resets_at` until then; OpenCode does report a placeholder for an untouched
-        /// window, which `OpenCodeUsageMapper` drops at capture time. Zero usage is NOT trusted here:
-        /// both APIs report utilization in whole percents, so an in-flight window under 1% also reads
-        /// 0 — the reset date is what tells the two apart.
-        case missingResetDate
-    }
     var isBounded: Bool { limit != nil }
 
     var hasMeterStyleToggle: Bool {
@@ -83,11 +76,7 @@ struct WidgetData: Hashable {
     }
 
     private func roundedAtDisplayPrecision(_ value: Double) -> Double {
-        switch kind {
-        case .percent: return value.rounded()
-        case .count: return (value * 10).rounded() / 10
-        case .dollars: return (value * 100).rounded() / 100
-        }
+        (value * kind.displaySteps).rounded() / kind.displaySteps
     }
 
     var valueText: String {
@@ -100,6 +89,11 @@ struct WidgetData: Hashable {
     }
 
     var menuBarValue: String {
+        guard hasData else { return Self.noDataValue }
+        if let valueTextOverride { return valueTextOverride }
+        if let first = values.first {
+            return MetricFormatter.number(first.number, kind: first.kind, style: .tray, currencyCode: first.currencyCode)
+        }
         if kind == .percent, let limit, limit > 0 {
             return MetricFormatter.number(displayedValue / limit * 100, kind: .percent, style: .tray)
         }
@@ -113,8 +107,8 @@ struct WidgetData: Hashable {
     var unboundedFigures: [String] {
         guard hasData else { return [Self.noDataDetail] }
         if let valueTextOverride { return [valueTextOverride] }
-        if values.count == 1, values[0].kind == .dollars, let word = unboundedValueWord {
-            return ["\(MetricFormatter.number(values[0].number, kind: .dollars, style: .row, currencyCode: values[0].currencyCode)) \(word)"]
+        if values.count == 1, let word = unboundedValueWord {
+            return ["\(MetricFormatter.number(values[0].number, kind: values[0].kind, style: .row, currencyCode: values[0].currencyCode)) \(word)"]
         }
         if !values.isEmpty {
             let hasDollars = values.contains { $0.kind == .dollars }
@@ -134,7 +128,7 @@ struct WidgetData: Hashable {
 
     /// The figure of a row carrying reset expiries warns in the colour of the reset that expires next;
     /// beyond the warning window it keeps the row's normal colour.
-    func expirySeverity(now: Date = Date()) -> MeterSeverity {
+    func expirySeverity(now: Date) -> MeterSeverity {
         guard hasData, let soonest = expiriesAt.min() else { return .normal }
         return Self.expirySeverity(secondsRemaining: soonest.timeIntervalSince(now))
     }
@@ -155,9 +149,15 @@ extension WidgetData {
         return (limit, resetsAt, TimeInterval(periodDurationMs) / 1000)
     }
 
-    func meterState(now: Date = Date()) -> MeterState {
+    /// Nothing is left at the precision the row shows.
+    var isSpent: Bool {
+        guard hasData, let limit, limit > 0 else { return false }
+        return roundedAtDisplayPrecision(limit - used) <= 0
+    }
+
+    func meterState(now: Date) -> MeterState {
         guard hasData, let limit, limit > 0 else { return hasData ? .unpaced : .noData }
-        if roundedAtDisplayPrecision(limit - used) <= 0 { return .spent }
+        if isSpent { return .spent }
         guard let pace = pace(now: now) else { return .unpaced }
         switch pace.status {
         case .ahead:
@@ -170,19 +170,19 @@ extension WidgetData {
         }
     }
 
-    func paceTooltip(now: Date = Date()) -> String? {
-        if meterState(now: now) == .spent { return "Limit reached" }
+    func paceTooltip(now: Date) -> String? {
+        if isSpent { return String(localized: "Limit reached") }
         guard let pace = pace(now: now) else { return nil }
         let percent = { (share: Double) in Int((share * 100).rounded()) }
         switch pace.status {
-        case .ahead: return "~\(percent(1 - pace.projectedFraction))% left at reset"
-        case .onTrack: return "~\(percent(pace.projectedFraction))% used at reset"
-        case .behind: return "~\(max(1, percent(pace.projectedFraction - 1)))% over limit at reset"
+        case .ahead: return String(localized: "~\(percent(1 - pace.projectedFraction))% left at reset")
+        case .onTrack: return String(localized: "~\(percent(pace.projectedFraction))% used at reset")
+        case .behind: return String(localized: "~\(max(1, percent(pace.projectedFraction - 1)))% over limit at reset")
         }
     }
 
     private func pace(now: Date) -> (status: Pace.Status, projectedFraction: Double)? {
-        guard !isFreshSessionWindow(now: now), let ctx = paceContext,
+        guard !isFreshSessionWindow, let ctx = paceContext,
               let result = Pace.evaluate(used: used, limit: ctx.limit, resetsAt: ctx.resetsAt,
                                          periodDuration: ctx.period, now: now)
         else { return nil }
@@ -191,26 +191,19 @@ extension WidgetData {
     }
 
     /// Where the bar or ring would reach by now at an even pace through the window, measured the way it fills.
-    func paceMark(now: Date = Date()) -> Double? {
-        guard showsPaceMarks, let ctx = paceContext, roundedAtDisplayPrecision(ctx.limit - used) > 0, !isFreshSessionWindow(now: now),
+    func paceMark(now: Date) -> Double? {
+        guard showsPaceMarks, let ctx = paceContext, roundedAtDisplayPrecision(ctx.limit - used) > 0, !isFreshSessionWindow,
               let share = Pace.elapsedShare(resetsAt: ctx.resetsAt, periodDuration: ctx.period, now: now) else { return nil }
         return displayMode == .remaining ? 1 - share : share
     }
 
     /// How long until the limit at the current pace, or nil when there's no pace to project from.
-    func runway(now: Date = Date()) -> TimeInterval? {
+    func runway(now: Date) -> TimeInterval? {
         guard let pace = pace(now: now), let ctx = paceContext else { return nil }
         return max(0, 1 - used / ctx.limit) * ctx.period / pace.projectedFraction
     }
 
-    func isFreshSessionWindow(now: Date = Date()) -> Bool {
-        guard let signal = sessionStartSignal, hasData, limit != nil, used <= 0 else { return false }
-        switch signal {
-        case .zeroUsage:
-            guard let resetsAt else { return false }
-            return now < resetsAt
-        case .missingResetDate:
-            return resetsAt == nil
-        }
+    var isFreshSessionWindow: Bool {
+        startsOnFirstUse && hasData && limit != nil && used <= 0 && resetsAt == nil
     }
 }

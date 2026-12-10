@@ -14,6 +14,8 @@ struct DashboardMetricRow: View {
     /// Hovering the reset previews it on this row's bar.
     var onResetHover: ((Bool) -> Void)?
     var figure: (AnyView) -> AnyView = { $0 }
+    /// The account the label names, blurred with the other names while Hide From Screen Share is on.
+    var account: Provider?
 
     static let font: Font = .system(size: 12)
     static let resetFont: Font = .system(size: 11)
@@ -61,9 +63,18 @@ struct DashboardMetricRow: View {
         .accessibilityElement(children: .combine)
     }
 
+    @ViewBuilder
     private var label: some View {
-        Text(model.label)
-            .lineLimit(1)
+        if let account {
+            Text(model.label)
+                .lineLimit(1)
+                .accountNameStyle(of: account)
+        } else {
+            Text(model.label)
+                .lineLimit(1)
+                .allowsTightening(true)
+                .minimumScaleFactor(0.75)
+        }
     }
 
     /// A figure keeps the row's colour until it warns.
@@ -78,8 +89,8 @@ struct DashboardMetricRow: View {
     static func expiryAccessibilityValue(_ severity: WidgetData.MeterSeverity) -> String? {
         switch severity {
         case .normal: nil
-        case .warning: "a reset expires within 7 days"
-        case .critical: "a reset expires within 48 hours"
+        case .warning: String(localized: "a reset expires within 7 days")
+        case .critical: String(localized: "a reset expires within 48 hours")
         }
     }
 

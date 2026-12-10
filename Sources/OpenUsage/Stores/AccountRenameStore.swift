@@ -23,15 +23,15 @@ final class AccountRenameStore {
         commit()
         serial += 1
         edit = Edit(providerID: providerID, serial: serial)
-        draft = account.label
+        draft = account.kind.accountName(account.label)
     }
 
     func commit(_ edit: Edit? = nil) {
         guard let open = close(edit) else { return }
-        let label = draft.trimmingCharacters(in: .whitespacesAndNewlines)
+        let label = draft.trimmed
         guard !label.isEmpty,
               let account = accounts.account(cardID: open.providerID),
-              account.label != label else { return }
+              account.kind.accountName(account.label) != label else { return }
         accounts.rename(account.id, to: label)
     }
 

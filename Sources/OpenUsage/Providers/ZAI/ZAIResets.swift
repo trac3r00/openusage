@@ -5,15 +5,18 @@ enum ZAIResetWindow: String, CaseIterable, Sendable {
     case fiveHour = "FIVE_HOUR"
     case week = "WEEK"
 
-    var title: String {
+    var kind: ResetKind {
         switch self {
-        case .fiveHour: "Session"
-        case .week: "Weekly"
+        case .fiveHour: .session
+        case .week: .weekly
         }
     }
 
     var confirmDetail: String {
-        "Refills your \(title.lowercased()) limit now. This can't be undone."
+        switch self {
+        case .fiveHour: String(localized: "Refills your session limit now. This can't be undone.")
+        case .week: String(localized: "Refills your weekly limit now. This can't be undone.")
+        }
     }
 
     fileprivate var listKey: String {
@@ -59,23 +62,21 @@ enum ZAIResetsMapper {
         return resets.sorted { ($0.expiresAt, $0.recordID) < ($1.expiresAt, $1.recordID) }
     }
 
-    static func line(_ resets: [ZAIReset]) -> MetricLine {
-        .values(
-            label: "Rate Limit Resets",
-            values: [MetricValue(number: Double(resets.count), kind: .count, label: "available")],
-            expiriesAt: resets.map(\.expiresAt)
-        )
+    /// One timeline across both windows. Z.ai spends a window's resets earliest first, so only the
+    /// earliest of each window offers Use.
+    static func items(_ resets: [ZAIReset]) -> [ResetItem] {
+        var seen: Set<ZAIResetWindow> = []
+        return resets.sorted { ($0.expiresAt, $0.recordID) < ($1.expiresAt, $1.recordID) }.map { reset in
+            ResetItem(
+                kind: reset.window.kind, expiresAt: reset.expiresAt, claim: .zai(reset),
+                usable: seen.insert(reset.window).inserted, confirmDetail: reset.window.confirmDetail
+            )
+        }
     }
 
     /// Only a successful status with `success: true` spent the reset.
     static func claimOutcome(from response: HTTPResponse) -> ResetClaimOutcome {
-        if ProviderError.isAuthFailure(response) { return .failed(.signInExpired) }
-        guard (200..<300).contains(response.statusCode),
-              (ProviderParse.jsonObject(response.body)?["success"] as? Bool) == true
-        else {
-            return .failed(.refused)
-        }
-        return .success
+        .reading(response) { $0["success"] as? Bool == true ? .success : nil }
     }
 
     /// Z.ai writes expiries as `yyyy-MM-dd HH:mm:ss` in its own time zone, UTC+8.

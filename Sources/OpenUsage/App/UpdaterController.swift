@@ -7,9 +7,9 @@ import Sparkle
 /// Wraps Sparkle's standard updater so the rest of the app stays Sparkle-agnostic.
 ///
 /// The updater starts whenever the app runs from a packaged bundle that declares a `SUFeedURL`. Only the
-/// signed release build bakes one in, so the Settings "Updates" section appears there alone. A bare
-/// `swift run` and the in-place dev build ship no feed, leaving the updater dormant and the section
-/// hidden. See `docs/updates.md` for the user-facing behavior.
+/// signed release build bakes one in, so the Settings "Updates" controls work there alone. A bare
+/// `swift run` and the in-place dev build ship no feed, leaving the updater dormant and the controls
+/// disabled. See `docs/updates.md` for the user-facing behavior.
 ///
 /// It is also both of Sparkle's delegates. `SPUUpdaterDelegate` is main-actor isolated in Sparkle;
 /// `SPUStandardUserDriverDelegate` is nonisolated, so its methods are `nonisolated` here and assume the
@@ -78,10 +78,6 @@ final class UpdaterController: NSObject, SPUUpdaterDelegate, SPUStandardUserDriv
         }
     }
 
-    func dismissAvailableUpdate() {
-        availableUpdateVersion = nil
-    }
-
     /// The app runs as an accessory (no Dock icon), so Sparkle's update window would open behind
     /// everything and without focus. Become a regular app while the update UI is on screen.
     /// `NSApplication.activate()` is unreliable when another app is active (sparkle-project/Sparkle#2889),
@@ -111,7 +107,7 @@ final class UpdaterController: NSObject, SPUUpdaterDelegate, SPUStandardUserDriv
         } else if code == Int(SUError.installationCanceledError.rawValue) {
             AppLog.info(.updates, "check finished (channel=\(channel), user canceled)")
         } else {
-            AppLog.warn(.updates, "check/download failed: \(error.localizedDescription)")
+            AppLog.warn(.updates, "check/download failed: \(error.logDescription)")
         }
     }
 

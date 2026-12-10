@@ -3,22 +3,41 @@ import SwiftUI
 import XCTest
 @testable import OpenUsage
 
-/// A browser-signed-in account's page offers Sign In Again at any time, so reconnecting never means removing
-/// the account and adding it back; an expired sign-in is also marked as one.
+/// An account's page offers Sign In Again while Priority lists the account under Needs Attention, and always
+/// for an OpenCode account still on its API key.
 @MainActor
 final class SignInAgainVisibilityTests: QuietWindowTestCase {
-    func testAWorkingAccountsPageStillOffersSignInAgain() async throws {
+    func testAWorkingAccountsPageHasNoSignInAgain() async throws {
         let page = try await hostPage(signInExpired: false)
         XCTAssertEqual(page.needsAttention, [])
-        XCTAssertFalse(page.container.dataStore.needsSignIn(page.id))
-        XCTAssertTrue(page.clickingDownThePageSignsInAgain(), "A working account's page had no way to sign in again.")
+        XCTAssertFalse(page.clickingDownThePageSignsInAgain(), "A working account's page offered Sign In Again.")
     }
 
     func testAnExpiredSignInsPageOffersSignInAgain() async throws {
         let page = try await hostPage(signInExpired: true)
         XCTAssertEqual(page.needsAttention, [ProviderError.signInExpired(.claude).localizedDescription])
-        XCTAssertTrue(page.container.dataStore.needsSignIn(page.id), "the expired sign-in is marked for its icon")
         XCTAssertTrue(page.clickingDownThePageSignsInAgain(), "An account Priority lists under Needs Attention had no Sign In Again.")
+    }
+
+    func testAWorkingOpenCodeKeyAccountOffersKeyReplacementAndConsoleSignIn() async throws {
+        useAccessibilityTree()
+        let page = try await hostPage(kind: .opencodeGo, credential: .apiKey("key")) { _ in
+            .json(ProviderFixtures.openCodeUsage)
+        }
+        XCTAssertEqual(page.needsAttention, [])
+        let signedInWithKey = await page.container.signsInWithKey(page.id)
+        XCTAssertTrue(signedInWithKey)
+        try await waitUntil { page.labels.contains("Replace API Key…") }
+        XCTAssertTrue(page.clickingDownThePageSignsInAgain())
+    }
+
+    func testOpenCodeConsoleAccountDoesNotOfferKeyReplacement() async throws {
+        useAccessibilityTree()
+        let page = try await hostPage(kind: .opencodeGo, credential: .oauth(.init(accessToken: "console"))) { request in
+            request.url == OpenCodeUsageClient.goStatusURL ? .json(#"{"product":"go"}"#) : .json(ProviderFixtures.openCodeUsage)
+        }
+        try await waitUntil { page.labels.contains("Remove Account…") }
+        XCTAssertFalse(page.labels.contains("Replace API Key…"))
     }
 
     @MainActor
@@ -28,6 +47,12 @@ final class SignInAgainVisibilityTests: QuietWindowTestCase {
         let window: NSWindow
         let host: NSView
         let id: String
+
+        var labels: [String] {
+            accessibilityNodes(in: host).compactMap {
+                $0.value(forKey: "accessibilityLabel") as? String ?? $0.value(forKey: "accessibilityValue") as? String
+            }
+        }
 
         var needsAttention: [String] {
             container.dataStore.priorityBoard(in: container.layout.displayGroups, now: Date()).notices.map(\.message)
@@ -45,30 +70,35 @@ final class SignInAgainVisibilityTests: QuietWindowTestCase {
 
     /// A Claude account's page after one usage read, which Claude refuses when `signInExpired`, along with the renewal.
     private func hostPage(signInExpired: Bool) async throws -> Page {
-        let defaults = isolatedDefaults()
-        let store = AccountStore(defaults: defaults, vault: InMemoryCredentialVault())
-        let id = store.add(kind: .claude, label: "Personal", credential: .oauth(.init(accessToken: "old", refreshToken: "old-r"))).cardID
-        let http = RoutingHTTPClient { request in
+        try await hostPage(kind: .claude, credential: .oauth(.init(accessToken: "old", refreshToken: "old-r"))) { request in
             if !signInExpired {
-                return HTTPResponse(statusCode: 200, headers: [:], body: Data(#"{"five_hour":{"utilization":10}}"#.utf8))
+                return .json(#"{"five_hour":{"utilization":10}}"#)
             }
             if request.url == ClaudeLogin.tokenURL {
-                return HTTPResponse(statusCode: 400, headers: [:], body: Data(#"{"error":"invalid_grant"}"#.utf8))
+                return .json(#"{"error":"invalid_grant"}"#, status: 400)
             }
-            return HTTPResponse(statusCode: 401, headers: [:], body: Data())
+            return .status(401)
         }
+    }
+
+    private func hostPage(
+        kind: ProviderKind,
+        credential: AccountCredential,
+        handler: @escaping @Sendable (HTTPRequest) async throws -> HTTPResponse
+    ) async throws -> Page {
+        let defaults = isolatedDefaults()
+        let store = AccountStore(defaults: defaults, vault: InMemoryCredentialVault())
+        let id = try store.add(kind: kind, label: "Personal", credential: credential).cardID
+        let http = RoutingHTTPClient(handler: handler)
         let container = AppContainer.forTesting(accounts: store, defaults: defaults, http: http)
         try await waitUntil { container.layout.provider(id: id) != nil }
         container.dataStore.snapshots[id] = ProviderSnapshot(
-            providerID: id, displayName: "Claude", plan: "Max 20x",
+            providerID: id, displayName: kind.displayName, plan: nil,
             lines: [.progress(label: "Session", used: 10, limit: 100, format: .percent)]
         )
         _ = await container.dataStore.refresh(providerID: id, force: true)
-        let view = AccountDetailView(providerID: id, reorderSpaceName: "reorder", reorderLift: .constant(nil), frameStore: ReorderFrameStore())
-            .environment(container)
-            .environment(container.layout)
-            .environment(container.popover)
-            .environment(container.dataStore)
+        let view = AccountDetailView(providerID: id, reorderLift: .constant(nil), frameStore: ReorderFrameStore())
+            .openUsageEnvironment(container, updater: UpdaterController())
         let (window, host) = show(view, in: .titled, size: CGSize(width: PanelMetrics.width, height: 240))
         return Page(test: self, container: container, window: window, host: host, id: id)
     }

@@ -18,71 +18,63 @@ final class CommandLineToolInstaller {
         case install(replacing: String?)
         case uninstall
     }
-    enum OperationResult { case success, cancelled, failure(String) }
+    enum OperationResult { case success, cancelled, failure(LocalizedStringResource) }
 
-    private(set) var status: Status
+    private(set) var status = Status.notInstalled
     private(set) var errorMessage: String?
 
     let destinationPath: String
     private let sourcePath: String
-    private let fileManager: FileManager
     private let performPrivileged: @MainActor (Operation, String, String) -> OperationResult
 
     init(
         sourcePath: String = Bundle.main.bundleURL
             .appendingPathComponent("Contents/Helpers/openusage").path,
         destinationPath: String = "/usr/local/bin/openusage",
-        fileManager: FileManager = .default,
-        performPrivileged: (@MainActor (Operation, String, String) -> OperationResult)? = nil
+        performPrivileged: @escaping @MainActor (Operation, String, String) -> OperationResult = CommandLineToolInstaller.runPrivileged
     ) {
         self.sourcePath = sourcePath
         self.destinationPath = destinationPath
-        self.fileManager = fileManager
-        self.performPrivileged = performPrivileged ?? { operation, source, destination in
-            CommandLineToolInstaller.runPrivileged(
-                operation: operation,
-                sourcePath: source,
-                destinationPath: destination
-            )
-        }
-        self.status = Self.currentStatus(
-            sourcePath: sourcePath,
-            destinationPath: destinationPath,
-            fileManager: fileManager
-        )
+        self.performPrivileged = performPrivileged
+        refreshStatus()
     }
 
     func refreshStatus() {
-        status = Self.currentStatus(
-            sourcePath: sourcePath,
-            destinationPath: destinationPath,
-            fileManager: fileManager
-        )
+        let files = FileManager.default
+        if let target = try? files.destinationOfSymbolicLink(atPath: destinationPath) {
+            status = target == sourcePath ? .installed : Self.isOpenUsageHelper(target) ? .linkedToAnotherCopy(target) : .conflict
+        } else {
+            status = files.fileExists(atPath: destinationPath) ? .conflict : .notInstalled
+        }
     }
 
     func install() {
         refreshStatus()
         guard status != .installed else { return }
         guard status != .conflict else {
-            errorMessage = "\(destinationPath) already exists and wasn't installed by OpenUsage."
+            errorMessage = String(localized: "\(destinationPath) already exists and wasn't installed by OpenUsage.")
             return
         }
-        guard fileManager.isExecutableFile(atPath: sourcePath) else {
-            errorMessage = "The bundled terminal helper couldn't be found. Reinstall OpenUsage and try again."
+        guard FileManager.default.isExecutableFile(atPath: sourcePath) else {
+            errorMessage = String(localized: "The bundled terminal helper couldn't be found. Reinstall OpenUsage and try again.")
             return
         }
         var replacing: String?
         if case .linkedToAnotherCopy(let target) = status { replacing = target }
-        handle(performPrivileged(.install(replacing: replacing), sourcePath, destinationPath), action: "install")
+        handle(performPrivileged(.install(replacing: replacing), sourcePath, destinationPath)) {
+            "Couldn't install the terminal helper: \($0)"
+        }
     }
 
     func uninstall() {
         refreshStatus()
         guard status == .installed else { return }
-        handle(performPrivileged(.uninstall, sourcePath, destinationPath), action: "remove")
+        handle(performPrivileged(.uninstall, sourcePath, destinationPath)) {
+            "Couldn't remove the terminal helper: \($0)"
+        }
     }
 
-    /// Every OpenUsage installer, main's included, links the command to `<OpenUsage….app>/Contents/Helpers/openusage`.
+    /// Every OpenUsage installer links the command to `<OpenUsage….app>/Contents/Helpers/openusage`.
     static func isOpenUsageHelper(_ path: String) -> Bool {
         let components = (path as NSString).pathComponents
         guard components.count >= 4, Array(components.suffix(3)) == ["Contents", "Helpers", "openusage"] else { return false }
@@ -90,29 +82,18 @@ final class CommandLineToolInstaller {
         return bundle.hasPrefix("OpenUsage") && bundle.hasSuffix(".app")
     }
 
-    private func handle(_ result: OperationResult, action: String) {
+    private func handle(_ result: OperationResult, failure: (LocalizedStringResource) -> LocalizedStringResource) {
         switch result {
         case .success:
             errorMessage = nil
         case .cancelled:
             break
-        case .failure(let message):
-            errorMessage = "Couldn't \(action) the terminal helper: \(message)"
-            AppLog.error(.config, "Terminal helper \(action) failed: \(message)")
+        case .failure(let reason):
+            let message = failure(reason)
+            errorMessage = String(localized: message)
+            AppLog.error(.config, message.english)
         }
         refreshStatus()
-    }
-
-    private static func currentStatus(
-        sourcePath: String,
-        destinationPath: String,
-        fileManager: FileManager
-    ) -> Status {
-        guard let target = try? fileManager.destinationOfSymbolicLink(atPath: destinationPath) else {
-            return fileManager.fileExists(atPath: destinationPath) ? .conflict : .notInstalled
-        }
-        if target == sourcePath { return .installed }
-        return isOpenUsageHelper(target) ? .linkedToAnotherCopy(target) : .conflict
     }
 
     /// The script that runs as root. `ln -h` never follows a link planted at the destination between the
@@ -140,11 +121,7 @@ final class CommandLineToolInstaller {
         }
     }
 
-    private static func runPrivileged(
-        operation: Operation,
-        sourcePath: String,
-        destinationPath: String
-    ) -> OperationResult {
+    private static func runPrivileged(operation: Operation, sourcePath: String, destinationPath: String) -> OperationResult {
         let command = shellCommand(for: operation, source: sourcePath, destination: destinationPath)
         let source = "do shell script \(appleScriptStringLiteral(command)) with administrator privileges"
         guard let script = NSAppleScript(source: source) else {
@@ -156,10 +133,11 @@ final class CommandLineToolInstaller {
         if let code = errorInfo[NSAppleScript.errorNumber] as? Int, code == -128 {
             return .cancelled
         }
-        return .failure(
-            (errorInfo[NSAppleScript.errorMessage] as? String)
-                ?? "macOS rejected the authorization request."
-        )
+        // macOS words its own reason, so it shows as macOS sent it.
+        guard let reason = errorInfo[NSAppleScript.errorMessage] as? String else {
+            return .failure("macOS rejected the authorization request.")
+        }
+        return .failure("\(reason)")
     }
 
     private static func shellQuote(_ value: String) -> String {

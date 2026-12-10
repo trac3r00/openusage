@@ -22,40 +22,50 @@ final class DashboardMenusTests: XCTestCase {
 
         XCTAssertEqual(commands(DashboardMenus.provider(family)), [
             [.refresh(["claude@1", "claude@2"])],
-            [.manageAccounts],
+            [.manageAccounts, .unifyAccounts(.claude, true)],
             [.shareScreenshot(["claude@1", "claude@2"])],
             claudeLinks,
         ])
     }
 
-    func testOpenRouterLinksIncludeCredits() {
-        let openRouter = Provider(id: "openrouter@1", kind: .openrouter, accountLabel: "Personal")
-        let family = DashboardFamily(id: "openrouter", provider: openRouter, accounts: [DashboardAccount(provider: openRouter, lines: [])])
-
-        XCTAssertEqual(DashboardMenus.provider(family).last, [
-            DashboardMenuItem(title: "Status Page", command: .open(URL(string: "https://status.openrouter.ai/")!)),
-            DashboardMenuItem(title: "Usage Dashboard", command: .open(URL(string: "https://openrouter.ai/activity")!)),
-            DashboardMenuItem(title: "Credits", command: .open(URL(string: "https://openrouter.ai/settings/credits")!)),
-        ])
+    func testOnlyClaudeAndChatGPTCardsOfferUnifyMultipleAccounts() {
+        func unifyItems(_ kind: ProviderKind) -> [DashboardMenuItem] {
+            let accounts = (1...2).map { DashboardAccount(provider: Provider(id: "\(kind.rawValue)@\($0)", kind: kind, accountLabel: "\($0)"), lines: []) }
+            return DashboardMenus.provider(DashboardFamily(id: kind.rawValue, provider: accounts[0].provider, accounts: accounts))
+                .flatMap { $0 }.filter { $0.title == "Unify Multiple Accounts" }
+        }
+        XCTAssertEqual(unifyItems(.codex).map(\.command), [.unifyAccounts(.codex, true)])
+        for kind in ProviderKind.allCases where kind != .claude && kind != .codex {
+            XCTAssertEqual(unifyItems(kind), [], "\(kind.displayName) has no Unify Multiple Accounts")
+        }
     }
 
-    func testOllamaAndZaiLinksIncludeAPIKeys() {
-        let ollama = Provider(id: "ollama@1", kind: .ollama, accountLabel: "Personal")
-        let zai = Provider(id: "zai@1", kind: .zai, accountLabel: "Personal")
-
-        XCTAssertEqual(DashboardMenus.provider(DashboardFamily(id: "ollama", provider: ollama, accounts: [DashboardAccount(provider: ollama, lines: [])])).last, [
-            DashboardMenuItem(title: "Usage Dashboard", command: .open(URL(string: "https://ollama.com/settings")!)),
-            DashboardMenuItem(title: "API Keys", command: .open(URL(string: "https://ollama.com/settings/keys")!)),
+    func testOpenRouterOllamaAndZaiCardsLinkToTheirCreditsAndAPIKeys() {
+        func links(_ kind: ProviderKind) -> [DashboardMenuItem]? {
+            let provider = Provider(id: "\(kind.rawValue)@1", kind: kind, accountLabel: "Personal")
+            return DashboardMenus.provider(DashboardFamily(id: kind.rawValue, provider: provider, accounts: [DashboardAccount(provider: provider, lines: [])])).last
+        }
+        func item(_ title: String, _ url: String) -> DashboardMenuItem {
+            DashboardMenuItem(title: title, command: .open(URL(string: url)!))
+        }
+        XCTAssertEqual(links(.openrouter), [
+            item("Status Page", "https://status.openrouter.ai/"),
+            item("Usage Dashboard", "https://openrouter.ai/activity"),
+            item("Credits", "https://openrouter.ai/settings/credits")
         ])
-        XCTAssertEqual(DashboardMenus.provider(DashboardFamily(id: "zai", provider: zai, accounts: [DashboardAccount(provider: zai, lines: [])])).last, [
-            DashboardMenuItem(title: "Usage Dashboard", command: .open(URL(string: "https://z.ai/manage-apikey/coding-plan/personal/my-plan")!)),
-            DashboardMenuItem(title: "API Keys", command: .open(URL(string: "https://z.ai/manage-apikey/apikey-list")!)),
+        XCTAssertEqual(links(.ollama), [
+            item("Usage Dashboard", "https://ollama.com/settings"),
+            item("API Keys", "https://ollama.com/settings/keys")
+        ])
+        XCTAssertEqual(links(.zai), [
+            item("Usage Dashboard", "https://z.ai/manage-apikey/coding-plan/personal/my-plan"),
+            item("API Keys", "https://z.ai/manage-apikey/apikey-list")
         ])
     }
 
     func testACopilotOrganizationRowOpensItsBillingAndTheCardKeepsThePersonalPage() {
-        let organization = AccountProviderRuntime.provider(for: Account(kind: .copilot, label: "acme", organization: "acme"))
-        let seat = AccountProviderRuntime.provider(for: Account(kind: .copilot, label: "Personal"))
+        let organization = Account(kind: .copilot, label: "acme", organization: "acme").provider
+        let seat = Account(kind: .copilot, label: "Personal").provider
         let family = DashboardFamily(id: "copilot", provider: organization, accounts: [
             DashboardAccount(provider: organization, lines: []), DashboardAccount(provider: seat, lines: []),
         ])
@@ -70,11 +80,14 @@ final class DashboardMenusTests: XCTestCase {
         ])
     }
 
-    func testAMetricIsPinnedOrUnpinnedWithThePinSymbols() {
-        XCTAssertEqual(DashboardMenus.pin("claude@1.weekly", pinned: false),
-                       DashboardMenuItem(title: "Pin", command: .setPinned("claude@1.weekly", true), systemImage: "pin"))
-        XCTAssertEqual(DashboardMenus.pin("claude@1.weekly", pinned: true),
-                       DashboardMenuItem(title: "Unpin", command: .setPinned("claude@1.weekly", false), systemImage: "pin.slash"))
+    func testTheMenuBarShortcutReflectsSelectionAndIsSeparateFromHide() {
+        let hide = DashboardMenuItem(title: "Hide", command: .hide(["claude@1.weekly"]), systemImage: "eye.slash")
+        XCTAssertEqual(DashboardMenus.metric(["claude@1.weekly"], inMenuBar: false), [
+            DashboardMenuItem(title: "Show in Menu Bar", command: .showInMenuBar(["claude@1.weekly"], true), isChecked: false), hide,
+        ])
+        XCTAssertEqual(DashboardMenus.metric(["claude@1.weekly"], inMenuBar: true), [
+            DashboardMenuItem(title: "Show in Menu Bar", command: .showInMenuBar(["claude@1.weekly"], false), isChecked: true), hide,
+        ])
     }
 
     func testTheAccountMenuKeepsItsActionsWhenShowingAStatus() {
@@ -85,14 +98,5 @@ final class DashboardMenusTests: XCTestCase {
         ])
         let message = "Couldn't refresh. Check your connection."
         XCTAssertEqual(DashboardMenus.account(account, status: message), [[DashboardMenuItem(title: message)]] + menu)
-    }
-
-    func testABrowserSignInCanBeDoneAgainFromTheAccountMenu() {
-        XCTAssertEqual(commands(DashboardMenus.account(account, status: nil, canSignInAgain: true)).first, [
-            .refresh(["claude@1"]), .rename("claude@1"), .editAccount("claude@1"), .signInAgain("claude@1")
-        ])
-        XCTAssertEqual(
-            DashboardMenus.account(account, status: nil, canSignInAgain: true).first?.last?.title, "Sign In Again…"
-        )
     }
 }

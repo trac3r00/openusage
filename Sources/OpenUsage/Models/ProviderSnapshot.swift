@@ -3,15 +3,15 @@ import Foundation
 struct ProviderSnapshot: Hashable, Sendable, Codable {
     let providerID: String
     let displayName: String
+    var antigravityProfileID: UUID?
     var plan: String?
     var lines: [MetricLine]
-    /// Range details read with these lines, keyed by descriptor key. Older snapshots carry only lines.
+    /// Range details read with these lines, keyed by descriptor key.
     var usageBreakdowns: [String: UsageBreakdown]?
-    /// Row titles this reading renames, keyed by line label. Older snapshots carry none.
+    /// Row titles this reading renames, keyed by line label.
     var lineTitles: [String: String]?
-    /// The resets the Limit Resets popover lists, so a relaunch keeps their kinds and windows until the
-    /// next grants read. Older snapshots carry none.
-    var resetCredits: [ResetCredit]?
+    /// Claude's last reset-grants answer, so each reset keeps its kind and Use at launch.
+    var resetGrants: ClaudeResetGrantStatus?
     var notice: String?
     var refreshedAt: Date
 
@@ -49,23 +49,33 @@ struct RefreshFailure: Error, Hashable, Sendable {
     enum Kind: Hashable, Sendable {
         case rateLimited(retryAfter: TimeInterval?)
         case unreachable
+        /// No network path, which can pass within seconds. See `URLError.meansOffline`.
+        case offline
         case refused
     }
 
+    /// Shown to the user, in the app's language.
     var message: String
     var kind: Kind
-    /// The provider refused the sign-in itself, so only signing in again brings the account back.
-    var needsSignIn = false
+    /// The same message in English, for the log.
+    var logMessage: String
+    var needsSignIn: Bool = false
 }
 
 extension RefreshFailure {
     init(error: Error) {
         let kind: Kind = switch error {
         case ProviderError.rateLimited(let retryAfter): .rateLimited(retryAfter: retryAfter)
+        case let error as URLError where error.meansOffline: .offline
+        case ProviderError.unreachable(_, offline: true): .offline
         case is URLError, ProviderError.connectionFailed, ProviderError.unreachable: .unreachable
         default: .refused
         }
         let needsSignIn = if case ProviderError.signInExpired = error { true } else { false }
-        self.init(message: error.localizedDescription, kind: kind, needsSignIn: needsSignIn)
+        self.init(message: error.localizedDescription, kind: kind, logMessage: error.logDescription, needsSignIn: needsSignIn)
+    }
+
+    init(_ message: LocalizedStringResource, kind: Kind) {
+        self.init(message: String(localized: message), kind: kind, logMessage: message.english, needsSignIn: false)
     }
 }

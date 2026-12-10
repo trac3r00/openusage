@@ -19,8 +19,9 @@ enum UsageMeasure: String, CaseIterable, Codable, CodingKeyRepresentable, Sendab
 
     /// The kinds of token a provider may split its total into, with their short names.
     static let tokenParts: [(measure: UsageMeasure, title: String)] = [
-        (.inputTokens, "Input"), (.cacheReadTokens, "Cache Read"), (.cacheWriteTokens, "Cache Write"),
-        (.outputTokens, "Output"), (.reasoningTokens, "Reasoning"),
+        (.inputTokens, String(localized: "Input")), (.cacheReadTokens, String(localized: "Cache Read")),
+        (.cacheWriteTokens, String(localized: "Cache Write")), (.outputTokens, String(localized: "Output")),
+        (.reasoningTokens, String(localized: "Reasoning")),
     ]
 
     func metricValue(_ number: Double) -> MetricValue {
@@ -57,6 +58,12 @@ struct UsageDay: Hashable, Sendable {
     var totals: UsageTotals
     /// What the provider reported by model for the day; nil when it named none.
     var byModel: [String: UsageTotals]?
+
+    /// Adds another reading's figures, in total and model by model.
+    mutating func add(_ other: UsageDay) {
+        totals = totals.adding(other.totals)
+        if let models = other.byModel { byModel = (byModel ?? [:]).merging(models) { $0.adding($1) } }
+    }
 }
 
 enum UsageWindow: Codable, Hashable, Sendable {
@@ -70,7 +77,7 @@ enum UsageWindow: Codable, Hashable, Sendable {
     case thisWeek
     case thisMonth
 
-    var title: String {
+    var title: LocalizedStringResource {
         switch self {
         case .today: "Today"
         case .yesterday: "Yesterday"
@@ -81,7 +88,7 @@ enum UsageWindow: Codable, Hashable, Sendable {
         }
     }
 
-    var phrase: String {
+    var phrase: LocalizedStringResource {
         switch self {
         case .today: "today"
         case .yesterday: "yesterday"
@@ -110,8 +117,6 @@ struct UsageHistory: Hashable, Sendable {
     let asOf: Date
     /// Keyed by day start; a day that is absent was not read.
     var days: [Date: UsageDay] = [:]
-    /// A supplementary report can fail on dates the primary history read successfully.
-    var unreadDatesByMeasure: [UsageMeasure: Set<Date>] = [:]
     /// A window's totals as the provider reported them; each measure they report wins over the sum of days.
     var reported: [UsageWindow: UsageTotals] = [:]
 
@@ -121,39 +126,24 @@ struct UsageHistory: Hashable, Sendable {
         return offsets.compactMap { calendar.date(byAdding: .day, value: -$0, to: today).map(calendar.startOfDay) }
     }
 
-    /// The sum of the window's days that have been read, under what the provider reported for the window;
-    /// nil when neither exists.
-    func totals(over window: UsageWindow) -> UsageTotals? {
-        let days = days(in: window)
-        let summed = days.first.map { first in days.dropFirst().reduce(first.totals) { $0.adding($1.totals) } }
-        guard let reported = reported[window] else { return summed }
-        return UsageTotals(values: reported.values.merging(summed?.values ?? [:]) { reported, _ in reported })
-    }
-
-    /// What the window's days report by model, added up.
-    func models(over window: UsageWindow) -> [String: UsageTotals] {
-        var models: [String: UsageTotals] = [:]
-        for day in days(in: window) {
-            for (name, totals) in day.byModel ?? [:] {
-                models[name] = models[name].map { $0.adding(totals) } ?? totals
-            }
-        }
-        return models
-    }
-
-    /// Sources record a successfully read date even when the provider had no activity to report.
-    func unreadDays(in window: UsageWindow, including measure: UsageMeasure?) -> Int {
-        guard reported[window] == nil, let offsets = window.dayOffsets else { return 0 }
-        let extra = measure.flatMap { unreadDatesByMeasure[$0] } ?? []
-        return Self.dayStarts(offsets, now: asOf, calendar: calendar).count { days[$0] == nil || extra.contains($0) }
-    }
-
-    private func days(in window: UsageWindow) -> [UsageDay] {
+    /// The window's read days added up, each measure the provider reported for the window standing in for
+    /// its sum, and how many of the window's days are unread. Sources record a successfully read date even
+    /// when the provider had no activity to report, and a window the provider reported has no unread day.
+    func summary(over window: UsageWindow) -> (usage: UsageDay, unread: Int) {
+        var usage = UsageDay(totals: UsageTotals())
+        var unread = 0
         if let offsets = window.dayOffsets {
-            return Self.dayStarts(offsets, now: asOf, calendar: calendar).compactMap { days[$0] }
+            for start in Self.dayStarts(offsets, now: asOf, calendar: calendar) {
+                if let day = days[start] { usage.add(day) } else { unread += 1 }
+            }
+        } else if let interval = calendar.dateInterval(of: window == .thisWeek ? .weekOfYear : .month, for: asOf) {
+            for day in days.filter({ interval.contains($0.key) }).values { usage.add(day) }
         }
-        guard let interval = calendar.dateInterval(of: window == .thisWeek ? .weekOfYear : .month, for: asOf) else { return [] }
-        return days.filter { interval.contains($0.key) }.map(\.value)
+        if let reported = reported[window] {
+            usage.totals.values.merge(reported.values) { _, reported in reported }
+            unread = 0
+        }
+        return (usage, unread)
     }
 }
 
@@ -168,9 +158,9 @@ enum ModelFigure: String, CaseIterable, Codable, CodingKeyRepresentable, Sendabl
 
     var label: String {
         switch self {
-        case .cost: "Cost"
-        case .tokens: "Tokens"
-        case .share: "Share"
+        case .cost: String(localized: "Cost")
+        case .tokens: String(localized: "Tokens")
+        case .share: String(localized: "Share")
         }
     }
 
@@ -220,8 +210,9 @@ struct UsageBreakdown: Codable, Hashable, Sendable {
     var modelFigures: [ModelFigure] { ModelFigure.allCases.filter { rankings[$0] != nil } }
 
     init(_ window: UsageWindow, in history: UsageHistory) {
-        let totals = history.totals(over: window) ?? UsageTotals()
-        let models = history.models(over: window)
+        let (usage, unread) = history.summary(over: window)
+        let totals = usage.totals
+        let models = usage.byModel ?? [:]
         func isReported(_ measure: UsageMeasure) -> Bool {
             models.values.contains { ($0[measure] ?? 0) > 0 }
         }
@@ -248,7 +239,7 @@ struct UsageBreakdown: Codable, Hashable, Sendable {
         }
         let figures: [ModelFigure] = (dollars == nil ? [] : [.cost]) + (hasTokens ? [.tokens] : [])
         let available: [ModelFigure] = figures.isEmpty && share != nil ? [.share] : figures
-        unreadDays = history.unreadDays(in: window, including: figures.isEmpty ? share : nil)
+        unreadDays = unread
         rankings = Dictionary(uniqueKeysWithValues: available.map { ($0, Self.rank(everyModel, by: $0)) })
     }
 
@@ -262,9 +253,9 @@ struct UsageBreakdown: Codable, Hashable, Sendable {
         let date = end.formatted(Date.FormatStyle(date: .abbreviated, time: .omitted, timeZone: reportingTimeZone))
         switch window {
         case .today, .yesterday: return date
-        case .lastDays(let count), .priorDays(let count): return "\(count) Days Ending \(date)"
-        case .thisWeek: return "Week Through \(date)"
-        case .thisMonth: return "Month Through \(date)"
+        case .lastDays(let count), .priorDays(let count): return String(localized: "\(count) Days Ending \(date)")
+        case .thisWeek: return String(localized: "Week Through \(date)")
+        case .thisMonth: return String(localized: "Month Through \(date)")
         }
     }
 
@@ -282,7 +273,7 @@ struct UsageBreakdown: Codable, Hashable, Sendable {
             let values = rest.compactMap(number)
             return values.isEmpty ? nil : values.reduce(0, +)
         }
-        return ranked.prefix(Self.shownModels) + [Model(name: "Other", dollars: sum(\.dollars), tokens: sum(\.tokens), share: sum(\.share))]
+        return ranked.prefix(Self.shownModels) + [Model(name: String(localized: "Other"), dollars: sum(\.dollars), tokens: sum(\.tokens), share: sum(\.share))]
     }
 
     /// Every figure is zero, so there is nothing to show beyond a zero total. Unread days can still have

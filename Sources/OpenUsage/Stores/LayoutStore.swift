@@ -4,7 +4,7 @@ import Observation
 @MainActor
 @Observable
 final class LayoutStore {
-    var state = LayoutState()
+    private(set) var state = LayoutState()
 
     static let maxUndoDepth = 40
     private var undoSnapshots: [LayoutState] = []
@@ -13,21 +13,24 @@ final class LayoutStore {
     private let defaults: UserDefaults
     private let persistence: LayoutPersistence
 
-    init(registry: WidgetRegistry, defaults: UserDefaults = .standard) {
+    init(registry: WidgetRegistry, defaults: UserDefaults) {
         self.registry = registry
         self.defaults = defaults
         self.persistence = LayoutPersistence(defaults: defaults)
         loadLayout()
     }
 
+    /// The saved layout goes by id, so it is read again only when an account or a metric came or went.
     func apply(registry: WidgetRegistry) {
-        if Set(registry.providers.map(\.id)) != Set(self.registry.providers.map(\.id)) { undoSnapshots.removeAll() }
+        let sameAccounts = Set(registry.providers.map(\.id)) == Set(self.registry.providers.map(\.id))
+        let sameMetrics = registry.descriptorIDs == self.registry.descriptorIDs
         self.registry = registry
-        loadLayout()
+        if !sameAccounts { undoSnapshots.removeAll() }
+        if !sameAccounts || !sameMetrics { loadLayout() }
     }
 
     private func loadLayout() {
-        var saved = persistence.load() ?? LayoutState()
+        var saved = persistence.load(for: registry)
         let unseeded = registry.providers.filter { !saved.seededProviderIDs.contains($0.id) }
         for provider in unseeded { seed(provider, into: &saved) }
         if !unseeded.isEmpty {
@@ -35,13 +38,16 @@ final class LayoutStore {
             persistence.save(saved)
         }
 
-        state = LayoutState(
-            hiddenMetricIDs: saved.hiddenMetricIDs.filter { registry.descriptor(id: $0) != nil },
-            priorityPinIDs: saved.priorityPinIDs.filter { registry.descriptor(id: $0) != nil },
-            providerOrder: saved.providerOrder,
-            metricOrderByProvider: saved.metricOrderByProvider.filter { registry.provider(id: $0.key) != nil },
-            seededProviderIDs: saved.seededProviderIDs.filter { registry.provider(id: $0) != nil }
-        )
+        let unifiedIDs = Set(registry.providers.map { DashboardAccount.unifiedID(for: $0.kind) })
+        saved.hiddenMetricIDs = saved.hiddenMetricIDs.filter { registry.descriptor(id: $0) != nil }
+        saved.menuBarSelections = saved.menuBarSelections.filter { registry.provider(id: $0.key) != nil }.mapValues { ids in
+            ids.filter { registry.descriptor(id: $0) != nil }
+        }
+        saved.menuBarAllLimitsByDefault = saved.menuBarAllLimitsByDefault.filter { registry.provider(id: $0) != nil }
+        saved.metricOrderByProvider = saved.metricOrderByProvider.filter { registry.provider(id: $0.key) != nil || unifiedIDs.contains($0.key) }
+        saved.seededProviderIDs = saved.seededProviderIDs.filter { registry.provider(id: $0) != nil }
+        saved.unifiedProviderKinds = saved.unifiedProviderKinds.filter(ProviderKind.unifiable.contains)
+        state = saved
     }
 
     /// The only account of its provider takes that provider's 0.7.x hidden metrics and order.
@@ -70,36 +76,49 @@ final class LayoutStore {
 
     @discardableResult
     func setMetric(_ descriptorID: String, shown: Bool) -> Bool {
-        recordingUndoStep {
-            guard registry.descriptor(id: descriptorID) != nil else { return false }
-            if shown { return state.hiddenMetricIDs.remove(descriptorID) != nil }
-            state.priorityPinIDs.remove(descriptorID)
-            return state.hiddenMetricIDs.insert(descriptorID).inserted
+        setMetrics([descriptorID], shown: shown)
+    }
+
+    /// One undo step for them all, such as every account's copy of a unified limit.
+    @discardableResult
+    func setMetrics(_ descriptorIDs: [String], shown: Bool) -> Bool {
+        let ids = descriptorIDs.filter { registry.descriptor(id: $0) != nil }
+        return edit { next in
+            if shown {
+                next.hiddenMetricIDs.subtract(ids)
+            } else {
+                next.hiddenMetricIDs.formUnion(ids)
+            }
         }
     }
 
-    func isMetricPinned(_ descriptorID: String) -> Bool {
-        state.priorityPinIDs.contains(descriptorID)
+    /// Unify Multiple Accounts, saved per provider. Settings → Display and the provider's menu both set it.
+    func unifiesAccounts(of kind: ProviderKind) -> Bool {
+        state.unifiedProviderKinds.contains(kind)
     }
 
-    /// Only a shown metric can be pinned.
     @discardableResult
-    func setMetric(_ descriptorID: String, pinned: Bool) -> Bool {
-        recordingUndoStep {
-            guard registry.descriptor(id: descriptorID) != nil else { return false }
-            if !pinned { return state.priorityPinIDs.remove(descriptorID) != nil }
-            return isMetricShown(descriptorID) && state.priorityPinIDs.insert(descriptorID).inserted
+    func setUnifiesAccounts(_ unifies: Bool, of kind: ProviderKind) -> Bool {
+        edit { next in
+            if unifies {
+                next.unifiedProviderKinds.insert(kind)
+            } else {
+                next.unifiedProviderKinds.remove(kind)
+            }
         }
     }
 
     var canUndo: Bool { !undoSnapshots.isEmpty }
 
-    func recordingUndoStep(_ reorder: () -> Bool) -> Bool {
-        let before = state
-        guard reorder() else { return false }
-        undoSnapshots.append(before)
+    /// One undo step, published and saved once, and only when `change` changes the layout.
+    func edit(_ change: (inout LayoutState) -> Void) -> Bool {
+        var next = state
+        change(&next)
+        guard next != state else { return false }
+        undoSnapshots.append(state)
         if undoSnapshots.count > Self.maxUndoDepth { undoSnapshots.removeFirst() }
-        persistence.save(state)
+        state = next
+        persistence.save(next)
         return true
     }
 

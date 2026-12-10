@@ -1,26 +1,51 @@
 import SwiftUI
 import os
 
-/// Built as a `GeometryEffect` (like `DenyShakeEffect`) rather than a plain `ViewModifier`: a custom
+/// Built as a `GeometryEffect` rather than a plain `ViewModifier`: a custom
 /// `ViewModifier` that implements `body` is inferred `@MainActor` (because `ViewModifier.body` is), which
 /// would make `animatableData` `@MainActor` and violate `Animatable`'s `nonisolated` requirement.
 /// `GeometryEffect` supplies its own `body`, so the struct stays nonisolated and the `Animatable`
 /// conformance is clean; the forwarding goes through the `nonisolated` `PanelHeightBridge`. The effect
 /// itself is an identity transform — we only want its per-frame `animatableData` hook, no visual change.
+/// Only `progress` animates, so a new `to` mid-motion moves where the motion ends instead of starting
+/// a second animation that would add to the first and overshoot.
 struct PanelHeightModifier: GeometryEffect {
-    var height: CGFloat
+    struct Presented: Sendable {
+        var height: CGFloat = 0
+        var progress: CGFloat = 1
+    }
+
+    /// The height and progress last drawn, so a new target or a new motion continues from where the
+    /// panel is rather than from where it was headed.
+    nonisolated static var presented: Presented {
+        get { presentedState.withLock { $0 } }
+        set { presentedState.withLock { $0 = newValue } }
+    }
+
+    private static let presentedState = OSAllocatedUnfairLock(initialState: Presented())
+
+    var from: CGFloat
+    var to: CGFloat
+    var progress: CGFloat
+
+    private var height: CGFloat { from + (to - from) * progress }
 
     var animatableData: CGFloat {
-        get { height }
+        get { progress }
         set {
-            height = newValue
-            PanelHeightBridge.push(newValue)
+            progress = newValue
+            present()
         }
     }
 
     func effectValue(size: CGSize) -> ProjectionTransform {
-        PanelHeightBridge.push(height)
+        present()
         return ProjectionTransform()
+    }
+
+    private func present() {
+        Self.presented = Presented(height: height, progress: progress)
+        PanelHeightBridge.push(height)
     }
 }
 
@@ -68,4 +93,10 @@ enum PanelHeightBridge {
             }
         }
     }
+}
+
+@MainActor
+enum MenuBarPopover {
+    static var applyHeight: ((CGFloat) -> Void)?
+    static var clampHeight: ((CGFloat) -> CGFloat)?
 }

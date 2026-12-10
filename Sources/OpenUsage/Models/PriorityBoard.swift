@@ -23,7 +23,7 @@ struct PriorityItem: Identifiable {
                 return
             }
             guard data.hasData, data.isBounded else { return nil }
-            if data.meterState(now: now) == .spent {
+            if data.isSpent {
                 self = .usedUp(resetsAt: data.resetsAt)
                 return
             }
@@ -70,9 +70,6 @@ struct PriorityItem: Identifiable {
     let provider: Provider
     let line: DashboardLine
     let reason: Reason
-    /// The user pinned it. A pinned item is listed under Running Out, Used Up, or Use It or Lose It instead of Pinned.
-    let isPinned: Bool
-
     var id: String { line.id }
     var data: WidgetData { line.data }
 
@@ -80,16 +77,16 @@ struct PriorityItem: Identifiable {
     /// listed while its pace eases would run out after its reset, so it shows the reset instead.
     func runOutText(now: Date) -> String? {
         guard case .burningFast(let runway) = reason, let resetsAt = data.resetsAt,
-              runway < resetsAt.timeIntervalSince(now), let duration = Formatters.compactDuration(runway)
+              runway < resetsAt.timeIntervalSince(now), let duration = Formatters.duration(from: now, to: now.addingTimeInterval(runway))
         else { return nil }
-        return "Out in \(duration)"
+        return String(localized: "Out in \(duration)")
     }
 
     /// The line under the amount of a limit listed to use before it resets, in place of its reset.
     func resetsInText(now: Date) -> String? {
-        guard case .useItOrLoseIt(let resetsAt) = reason, let duration = Formatters.compactDuration(resetsAt.timeIntervalSince(now))
+        guard case .useItOrLoseIt(let resetsAt) = reason, let duration = Formatters.duration(from: now, to: resetsAt)
         else { return nil }
-        return "Resets in \(duration)"
+        return String(localized: "Resets in \(duration)")
     }
 
     /// The trailing text of a Used Up row: the time until it resets, or for a balance, which has no reset, its amount.
@@ -99,16 +96,7 @@ struct PriorityItem: Identifiable {
     }
 }
 
-/// A metric the user pinned to the top of Priority, listed there while no other section lists it.
-struct PinnedMetric: Identifiable {
-    let provider: Provider
-    let line: DashboardLine
-
-    var id: String { line.id }
-    var data: WidgetData { line.data }
-}
-
-/// The limits that need the user, most urgent first, for the menu bar and the Priority tab.
+/// The limits that need attention on the Priority tab.
 struct PriorityBoard {
     enum Summary: Equatable {
         case waitingForUsage
@@ -128,51 +116,39 @@ struct PriorityBoard {
         var id: String { provider.id }
     }
 
-    /// In dashboard order. A pinned metric another section lists is listed only there, and comes back here
-    /// once it isn't.
-    let pinned: [PinnedMetric]
+    /// Limits running out, most urgent first.
     let attention: [PriorityItem]
     let usedUp: [PriorityItem]
-    /// Limits with over half left that reset within a day, soonest reset first. Never in the menu bar.
+    /// Limits with over half left that reset within a day, soonest reset first.
     let useItOrLoseIt: [PriorityItem]
     let notices: [AccountNotice]
     /// Accounts with no first reading yet, in dashboard order. Each shows as a skeleton row under the rest.
     let waiting: [Provider]
     let summary: Summary
-    /// Every account reported and nothing, pinned or not, is running out.
+    /// Every account reported and nothing is running out.
     let showsClearRow: Bool
-
-    /// Multiple running-low limits can change places as their windows age, even without a new reading, and a
-    /// limit burning fast can slow off the list.
-    func requiresRankingClock(at now: Date) -> Bool {
-        if attention.contains(where: { if case .burningFast = $0.reason { true } else { false } }) { return true }
-        return attention.count > 1 && attention.contains { item in
-            guard let reset = item.data.resetsAt, let period = item.data.periodDurationMs else { return false }
-            return reset > now && period > 0
-        }
-    }
 
     /// `accounts` is in the user's saved order, which breaks every tie. `burningFast` is nil while Settings
     /// leaves limits burning fast off the list, and `useItOrLoseIt` is false while it leaves that section off.
     static func make(
-        accounts: [DashboardAccount], pinned pinnedIDs: Set<String> = [], burningFast: BurningFast? = nil,
+        accounts: [DashboardAccount], burningFast: BurningFast? = nil,
         useItOrLoseIt: Bool = false, now: Date,
         status: (DashboardAccount) -> ReadStatus = { $0.lines.contains(where: \.data.hasData) ? .current : .waiting }
     ) -> PriorityBoard {
         let lines = accounts.flatMap { account in account.lines.map { (account.provider, $0) } }
-        let items = lines.compactMap { provider, line in
+        let ranked = lines.compactMap { provider, line in
             PriorityItem.Reason(line, now: now, burningFast: burningFast, useItOrLoseIt: useItOrLoseIt).map {
-                PriorityItem(provider: provider, line: line, reason: $0, isPinned: pinnedIDs.contains(line.id))
+                PriorityItem(provider: provider, line: line, reason: $0)
             }
-        }
-        let ranked = items.enumerated().sorted { lhs, rhs in
+        }.enumerated().sorted { lhs, rhs in
             let (left, right) = (lhs.element.reason.rank, rhs.element.reason.rank)
             return (left.tier, left.closeness, lhs.offset) < (right.tier, right.closeness, rhs.offset)
         }.map(\.element)
 
         var waiting: [Provider] = []
         var notices: [AccountNotice] = []
-        for account in accounts {
+        // A unified account reads through each account it stands for, so each still says when it needs the user.
+        for account in accounts.flatMap({ $0.members.isEmpty ? [$0] : $0.members }) {
             switch status(account) {
             case .waiting: waiting.append(account.provider)
             case .unavailable(let message): notices.append(AccountNotice(provider: account.provider, message: message))
@@ -191,31 +167,29 @@ struct PriorityBoard {
         } else {
             .noReportedLimits
         }
-        let listed = Set(ranked.map(\.id))
+        let runningOut = ranked.filter { $0.reason.section == .runningOut }
         return PriorityBoard(
-            pinned: lines.filter { pinnedIDs.contains($0.1.id) && !listed.contains($0.1.id) }.map(PinnedMetric.init),
-            attention: ranked.filter { $0.reason.section == .runningOut },
+            attention: runningOut,
             usedUp: ranked.filter { $0.reason.section == .usedUp },
             useItOrLoseIt: ranked.filter { $0.reason.section == .useItOrLoseIt },
             notices: notices, waiting: waiting, summary: summary,
-            showsClearRow: !awaitingUsage && notices.isEmpty && !ranked.contains { $0.reason.section == .runningOut }
+            showsClearRow: !awaitingUsage && notices.isEmpty && runningOut.isEmpty
         )
     }
 
-    /// Whether the tab lists anything, pinned or not, worth copying as a picture.
-    var hasRows: Bool { summary == .listed || !pinned.isEmpty }
+    var hasRows: Bool { summary == .listed }
 }
 
 extension WidgetDataStore {
-    func priorityBoard(in groups: [ProviderMetrics], pinned: Set<String> = [], now: Date, hidingEmails: Bool = false) -> PriorityBoard {
+    func priorityBoard(in groups: [ProviderMetrics], now: Date, hidingEmails: Bool = false) -> PriorityBoard {
         let accounts = accounts(in: groups)
         return PriorityBoard.make(
-            accounts: hidingEmails ? accounts.map(\.hidingEmail) : accounts, pinned: pinned, burningFast: burningFast,
+            accounts: hidingEmails ? accounts.map(\.hidingEmail) : accounts, burningFast: burningFast,
             useItOrLoseIt: showsUseItOrLoseIt, now: now
         ) { account in
             if let message = self.problem(for: account.id) {
                 // A provider's notice can itself contain account details. Share only the status.
-                return .unavailable(hidingEmails ? "Current usage unavailable." : message)
+                return .unavailable(hidingEmails ? String(localized: "Current usage unavailable.") : message)
             }
             return self.snapshots[account.id] == nil ? .waiting : .current
         }

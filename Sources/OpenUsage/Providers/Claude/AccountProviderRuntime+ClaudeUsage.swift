@@ -4,90 +4,75 @@ struct ClaudeAccountState {
     let sessions: ClaudeSessions
     var session: ClaudeSession?
     var forcedReadsPending = false
-    var restoredPlan: String?
-    var restoredResets: MetricLine?
-    var restoredResetCredits: [ResetCredit]?
+    /// The reading saved at the last quit, which stands in until this launch reads its own.
+    var restored: ProviderSnapshot?
 }
 
 extension AccountProviderRuntime {
     /// One usage read per pass, shared with any other card on the same login and never sent inside its
-    /// 429 window. The profile and the reset grants are read in the secondary-reads slot instead, apart
-    /// from it: Anthropic answers a grants read sent right after a usage read with a 429. A hub account
-    /// reads its profile with its first usage read, so it shows its plan as soon as it appears.
+    /// 429 window. The reset grants are read right behind it whenever they're due, as claude.ai's usage
+    /// page reads them with usage: at most once an hour, and on ⌘R once the last read is 15 minutes old,
+    /// since Anthropic answers frequent grants reads with 429s. The profile is read in the secondary-reads
+    /// slot; a hub account reads it with its first usage read, so it shows its plan as soon as it appears.
     func refreshClaude(_ credential: AccountCredential) async throws -> ProviderUsage {
         let session = claudeSession(for: credential)
         let forced = claude.forcedReadsPending
         claude.forcedReadsPending = false
         if let wait = session.wait(at: now()) { throw ProviderError.rateLimited(retryAfter: wait) }
-        let client = ClaudeUsageClient(httpClient: http)
+        let client = ClaudeUsageClient(http: http)
         let (tokens, response) = try await authorizedRead(credential, grant: ClaudeLogin.refresh) { tokens in
             let request: @MainActor () async throws -> HTTPResponse = { try await client.fetchUsage(accessToken: tokens.accessToken) }
             // Cards on one login share a request to save its budget, but a new sign-in must prove itself.
             return try await isCheckingNewSignIn ? session.send(at: now(), request) : session.usage(at: now(), request)
         }
         var lines = try ClaudeUsageMapper.mapUsageResponse(response)
-        if forced {
-            if session.resetGrants.isOlder(than: RefreshSetting.forcedResetGrantsMinimumAge, at: now()) {
-                await readClaudeResetGrants(session, tokens: tokens)
-            }
-            try? await readClaudeProfile(session, tokens: tokens)
-        } else if account.hub != nil, session.planRead.value == nil, session.planRead.isDue(at: now()) {
+        let grantsAge = forced ? RefreshSetting.forcedResetGrantsMinimumAge : RefreshSetting.secondaryReadInterval
+        if session.resetGrants.isOlder(than: grantsAge, at: now()) {
+            try? await readClaudeResetGrants(session, accessToken: tokens.accessToken)
+        }
+        if session.wait(at: now()) == nil,
+           forced || (account.hub != nil && session.planRead.value == nil && session.planRead.isDue(at: now())) {
             try? await readClaudeProfile(session, tokens: tokens)
         }
         if let resets = claudeResetsLine(session) { lines.append(resets) }
         let plan = session.planRead.value
-        return ProviderUsage(
-            plan: plan, lines: lines, lineTitles: ClaudeUsageMapper.lineTitles(plan: plan),
-            resetCredits: claudeResetCredits(now: now())
-        )
+        return ProviderUsage(plan: plan, lines: lines, lineTitles: ClaudeUsageMapper.lineTitles(plan: plan))
     }
 
-    func restoreClaude(_ snapshot: ProviderSnapshot) {
-        claude.restoredPlan = snapshot.plan
-        claude.restoredResets = snapshot.line(label: ClaudeResetGrantStatus.lineLabel)
-        claude.restoredResetCredits = snapshot.resetCredits
-    }
-
-    /// The live grants' resets, or until the first grants read the ones saved before launch. A saved
-    /// reset keeps its kind and windows but can't be used until a live read confirms it.
-    func claudeResetCredits(now: Date) -> [ResetCredit] {
-        if let check = claude.session?.resetGrants.check { return check.status?.credits(now: now) ?? [] }
-        return (claude.restoredResetCredits ?? []).compactMap { credit in
-            guard credit.expiresAt > now else { return nil }
-            var restored = credit
-            restored.isClaimable = false
-            return restored
-        }
-    }
-
+    /// Reads the plan once an hour, apart from the usage read. Every reason a due read doesn't go out is
+    /// logged, so a plan that never arrives can be traced.
     func refreshHourlyReads(of snapshot: ProviderSnapshot) async -> ProviderSnapshot? {
         guard account.kind == .claude else { return nil }
+        let tag = LogTag.plugin("claude")
         let launched = claude.session == nil ? try? await loadCredential() : nil
-        guard let session = claude.session ?? launched.map({ claudeSession(for: $0) }) else { return nil }
-        let profileDue = session.planRead.isDue(at: now())
-        let grantsDue = session.resetGrants.isOlder(than: RefreshSetting.secondaryReadInterval, at: now())
-        guard profileDue || grantsDue, session.wait(at: now()) == nil,
-              let tokens = try? await freshTokens(try await loadCredential(), grant: ClaudeLogin.refresh)
-        else { return nil }
-        if profileDue { try? await readClaudeProfile(session, tokens: tokens) }
-        if grantsDue { await readClaudeResetGrants(session, tokens: tokens) }
+        guard let session = claude.session ?? launched.map({ claudeSession(for: $0) }) else {
+            AppLog.notice(tag, "\(account.cardID) hourly plan read skipped: no stored sign-in")
+            return nil
+        }
+        guard session.planRead.isDue(at: now()) else { return nil }
+        if let wait = session.wait(at: now()) {
+            AppLog.notice(tag, "\(account.cardID) hourly plan read skipped: Claude asked to wait \(Int(wait))s")
+            return nil
+        }
+        let tokens: OAuthTokens
+        do {
+            tokens = try await freshTokens(try await loadCredential(), grant: ClaudeLogin.refresh)
+        } catch {
+            AppLog.notice(tag, "\(account.cardID) hourly plan read skipped: \(error.logDescription)")
+            return nil
+        }
+        try? await readClaudeProfile(session, tokens: tokens)
         var updated = snapshot
         updated.plan = session.planRead.value
         let titles = ClaudeUsageMapper.lineTitles(plan: updated.plan)
         updated.lineTitles = titles.isEmpty ? nil : titles
-        updated.lines.removeAll { $0.label == ClaudeResetGrantStatus.lineLabel }
-        if let resets = claudeResetsLine(session) { updated.lines.append(resets) }
-        let credits = claudeResetCredits(now: now())
-        updated.resetCredits = credits.isEmpty ? nil : credits
         return updated == snapshot ? nil : updated
     }
 
     func readClaudeProfile(_ session: ClaudeSession, tokens: OAuthTokens) async throws {
         do {
-            let client = ClaudeUsageClient(httpClient: http)
-            let response = try await authorizedRead(.oauth(tokens), grant: ClaudeLogin.refresh) { tokens in
-                try await session.send(at: now()) { try await client.fetchProfile(accessToken: tokens.accessToken) }
-            }.response
+            let client = ClaudeUsageClient(http: http)
+            let response = try await session.send(at: now()) { try await client.fetchProfile(accessToken: tokens.accessToken) }
             if ProviderError.isAuthFailure(response) { throw ProviderError.signInExpired(.claude) }
             let profile = try ClaudeUsageClient.decodeProfile(response)
             if tokens.extras[OAuthTokens.identityKey] == nil {
@@ -101,15 +86,15 @@ extension AccountProviderRuntime {
             session.planRead.record(ClaudeUsageMapper.formatLivePlan(profile: profile), at: now())
         } catch {
             guard !Task.isCancelled else { throw error }
-            AppLog.warn(LogTag.plugin("claude"), "plan lookup failed; retrying in an hour: \(error.localizedDescription)")
+            AppLog.warn(LogTag.plugin("claude"), "plan lookup failed; retrying in an hour: \(error.logDescription)")
             session.planRead.record(nil, at: now())
             throw error
         }
     }
 
-    private func claudeSession(for credential: AccountCredential) -> ClaudeSession {
+    func claudeSession(for credential: AccountCredential) -> ClaudeSession {
         let session = claude.sessions.session(for: credential.identity ?? "card:\(account.cardID)")
-        if session.planRead.value == nil, let plan = claude.restoredPlan {
+        if session.planRead.value == nil, let plan = claude.restored?.plan {
             session.planRead.record(plan, at: now())
             session.planRead.forget()
         }
@@ -118,7 +103,13 @@ extension AccountProviderRuntime {
     }
 
     private func claudeResetsLine(_ session: ClaudeSession) -> MetricLine? {
-        guard let check = session.resetGrants.check else { return claude.restoredResets }
+        guard let check = session.resetGrants.check else { return claude.restored?.line(label: MetricLine.resetsLabel) }
         return check.status?.line(now: now())
+    }
+
+    /// The login's last grants answer, or the saved one until this launch reads its own.
+    func claudeResetGrants(_ session: ClaudeSession?) -> ClaudeResetGrantStatus? {
+        guard let check = session?.resetGrants.check else { return claude.restored?.resetGrants }
+        return check.status
     }
 }

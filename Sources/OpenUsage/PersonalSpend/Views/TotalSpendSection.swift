@@ -77,7 +77,7 @@ struct TotalSpendSection: View {
     }
 
     private func card(_ projection: TotalSpendProjection) -> some View {
-        VStack(spacing: Theme.Spacing.xl) {
+        VStack(spacing: 12) {
             CapsuleSegments(
                 options: TotalSpendPeriod.allCases.map { ($0, $0.label) },
                 selection: Binding(get: { period }, set: { periodRawValue = $0.rawValue }),
@@ -105,7 +105,7 @@ struct TotalSpendSection: View {
             }
         }
         .padding(.horizontal, DashboardGrid.cardPadding)
-        .padding(.vertical, Theme.Spacing.xl)
+        .padding(.vertical, 12)
         .frame(maxWidth: .infinity)
         .cardSurface()
         .animation(Motion.spring, value: periodRawValue)
@@ -139,7 +139,6 @@ private struct TotalSpendLegendRow: View {
     let metric: TotalSpendMetric
 
     @State private var hover = HoverPopoverState()
-    @Environment(\.reduceAnimations) private var reduceAnimations
 
     var body: some View {
         HStack(spacing: 7) {
@@ -160,14 +159,8 @@ private struct TotalSpendLegendRow: View {
         .font(.system(size: 12))
         .contentShape(Rectangle())
         .hoverHighlight(hover.overInline || hover.isPresented)
-        .onContinuousHover { phase in
-            if case .active = phase { hover.inlineHover(true) } else { hover.inlineHover(false) }
-        }
         .onDisappear { hover.dismiss() }
-        .motionAwareHoverPopover(
-            isPresented: Binding(get: { hover.isPresented }, set: { if !$0 { hover.dismiss() } }),
-            reduceAnimations: reduceAnimations
-        ) {
+        .hoverDetail(hover) {
             TotalSpendModelsDetail(slice: slice.slice, metric: metric) { hover.detailHover($0) }
         }
     }

@@ -1,71 +1,77 @@
 import Foundation
 
 extension AccountProviderRuntime {
-    func cursorUsage(_ usage: [String: Any], client: CursorUsageClient, accessToken: String) async throws -> ProviderUsage {
-        let historySource = CursorHistorySource(client: client, accessToken: accessToken, accountID: account.cardID)
+    func cursorUsage(_ usage: [String: Any], client: CursorUsageClient) async throws -> ProviderUsage {
+        let historySource = CursorHistorySource(client: client, accountID: account.cardID)
         async let history = refreshHistory(using: historySource)
+        func rpc(_ label: String, _ url: URL) async -> [String: Any]? {
+            await optionalJSON(label) { try await client.connectPost(url) }
+        }
+        func page(_ label: String, _ url: URL) async -> [String: Any]? {
+            await optionalJSON(label) { try await client.sessionGet(url) }
+        }
+        func requestUsage() async -> [String: Any]? {
+            await optionalJSON("request-based usage") { try await client.requestBasedUsage() }
+        }
         var summary: [String: Any]?
         var summaryWasRead = false
         func readSummary() async -> [String: Any]? {
             if !summaryWasRead {
                 summaryWasRead = true
-                summary = await optionalJSON("usage-summary") { try await client.fetchUsageSummary(accessToken: accessToken) }
+                summary = await page("usage-summary", CursorUsageClient.usageSummaryURL)
             }
             return summary
         }
 
         if planRead.isDue(at: now()) {
-            let fresh = await optionalJSON("plan") { try await client.fetchPlan(accessToken: accessToken) }
-                .flatMap { ($0["planInfo"] as? [String: Any])?["planName"] as? String }
-                .flatMap { $0.trimmingCharacters(in: .whitespacesAndNewlines).nilIfEmpty }
-            planRead.record(fresh, at: now())
+            let plan = await rpc("plan", CursorUsageClient.planURL)
+            planRead.record(plan.flatMap { ProviderParse.text(($0["planInfo"] as? [String: Any])?["planName"]) }, at: now())
+            if let plan { cursorPlansMerged = plan["isMerged"] as? Bool == true }
         }
         if cursorMembershipRead.isDue(at: now()) {
             cursorMembershipRead.record(CursorUsageMapper.membershipType(in: await readSummary()), at: now())
         }
         let planName = planRead.value
+        let isMerged = cursorPlansMerged
         let membership = cursorMembershipRead.value
         let isOrgSeat = membership.map(CursorUsageMapper.orgMembershipTypes.contains) ?? false
         let displayPlanName = CursorUsageMapper.resolvedPlanName(planInfoName: planName, membershipType: membership)
         let facts = CursorPlanUsageFacts(usage: usage)
-        let fallback = CursorUsageMapper.shouldUseRequestBasedFallback(facts: facts, planName: isOrgSeat ? membership : planName)
 
         var mapped: ProviderUsage
-        if fallback.shouldFallback {
+        if let unavailable = CursorUsageMapper.requestFallbackMessage(facts: facts, planName: isOrgSeat ? membership : planName) {
             mapped = try CursorUsageSummaryMapper.map(
-                summary: await readSummary(),
-                requestUsage: await optionalJSON("request-based usage") { try await client.fetchRequestBasedUsage(accessToken: accessToken) },
-                planName: displayPlanName,
-                unavailableMessage: fallback.message
+                summary: await readSummary(), requestUsage: await requestUsage(),
+                planName: displayPlanName, unavailableMessage: unavailable
             )
-        } else if facts.shouldTryGenericRequestFallback,
-                  let requestUsage = await optionalJSON("request-based usage", { try await client.fetchRequestBasedUsage(accessToken: accessToken) }),
-                  let requestBased = try? CursorUsageSummaryMapper.map(
-                      summary: nil, requestUsage: requestUsage, planName: displayPlanName, unavailableMessage: ""
-                  ) {
+        } else if facts.shouldTryGenericRequestFallback, let requestUsage = await requestUsage(),
+                  let requestBased = try? CursorUsageSummaryMapper.map(summary: nil, requestUsage: requestUsage, planName: displayPlanName) {
             mapped = requestBased
         } else {
-            let stripe = await optionalJSON("prepaid-balance") { try await client.fetchStripeBalance(accessToken: accessToken) }
-            mapped = try CursorUsageMapper.mapUsage(
-                usage: usage,
-                planName: planName,
-                creditGrants: await optionalJSON("credit-grants") { try await client.fetchCredits(accessToken: accessToken) },
-                stripeBalanceCents: CursorUsageMapper.stripeBalanceCents(from: stripe)
-            )
-            mapped.plan = CursorUsageMapper.resolvedPlanLabel(planInfoName: planName, membershipType: membership)
-            let needsOnDemand = !mapped.lines.contains { $0.label == "On-demand" }
-            if isOrgSeat ? needsOnDemand : facts.isTeamByShape,
-               let summary = await readSummary(),
-               CursorUsageSummaryMapper.hasUsableSummaryPayload(summary) {
-                CursorUsageSummaryMapper.appendMissingOnDemand(from: summary, to: &mapped.lines)
-                mapped.plan = CursorUsageMapper.resolvedPlanLabel(
-                    planInfoName: planName,
-                    membershipType: CursorUsageMapper.membershipType(in: summary) ?? membership
-                ) ?? mapped.plan
+            var planMembership = membership
+            if isMerged {
+                mapped = try CursorUsageMapper.mapUsage(facts, planName: planName, billing: .unified(
+                    creditBalance: await rpc("credit balance", CursorUsageClient.complatCreditBalanceURL),
+                    usageStatus: await page("usage status", CursorUsageClient.usageStatusURL)
+                ))
+            } else {
+                let stripe = await page("prepaid-balance", CursorUsageClient.stripeURL)
+                mapped = try CursorUsageMapper.mapUsage(facts, planName: planName, billing: .separate(
+                    creditGrants: await rpc("credit-grants", CursorUsageClient.creditsURL),
+                    stripeBalanceCents: CursorUsageMapper.stripeBalanceCents(from: stripe)
+                ))
+                let needsOnDemand = !mapped.lines.contains { $0.label == "On-demand" }
+                if isOrgSeat ? needsOnDemand : facts.isTeamByShape,
+                   let summary = await readSummary(),
+                   CursorUsageSummaryMapper.hasUsableSummaryPayload(summary) {
+                    CursorUsageSummaryMapper.appendMissingOnDemand(from: summary, to: &mapped.lines)
+                    planMembership = CursorUsageMapper.membershipType(in: summary) ?? membership
+                }
             }
+            mapped.plan = CursorUsageMapper.resolvedPlanLabel(planInfoName: planName, membershipType: planMembership)
         }
 
-        if let grokBot = await optionalJSON("Grok Bot usage", { try await client.fetchGrokBotUsage(accessToken: accessToken) }),
+        if !isMerged, let grokBot = await rpc("Grok Bot usage", CursorUsageClient.grokBotUsageURL),
            let line = CursorUsageMapper.mapGrokBotUsage(grokBot) {
             mapped.lines.append(line)
         }
@@ -79,14 +85,14 @@ extension AccountProviderRuntime {
         do {
             response = try await request()
         } catch {
-            AppLog.warn(tag, "\(account.cardID) optional \(label) request failed: \(error.localizedDescription)")
+            AppLog.warn(tag, "\(account.cardID) optional \(label) request failed: \(error.logDescription)")
             return nil
         }
         guard let response else {
             AppLog.warn(tag, "\(account.cardID) optional \(label) request could not be prepared from the current session")
             return nil
         }
-        guard (200..<300).contains(response.statusCode) else {
+        guard response.isSuccess else {
             AppLog.warn(tag, "\(account.cardID) optional \(label) request returned HTTP \(response.statusCode)")
             return nil
         }

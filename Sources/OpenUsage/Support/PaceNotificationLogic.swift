@@ -1,10 +1,10 @@
 import Foundation
 
 enum PaceMilestone: String, CaseIterable, Hashable, Sendable {
-    /// The two levels keep their old raw values, so a saved switch stays on or off through the renames.
+    /// These keep their old raw values, so a saved switch stays on or off through the renames.
     case critical = "underTenPercent"
     case warning = "healthyToClose"
-    case closeToRunningOut
+    case burningFast = "closeToRunningOut"
     case useItOrLoseIt
 }
 
@@ -12,51 +12,34 @@ extension PaceMilestone {
     var settingKey: String { "openusage.notifications.\(rawValue)" }
 
     /// The two levels follow what's left, the same rule as Priority. Only this one follows the pace.
-    var isPace: Bool { self == .closeToRunningOut }
+    var isPace: Bool { self == .burningFast }
 
     var isLevel: Bool { self == .critical || self == .warning }
 
-    var settingSubtitle: String {
-        switch self {
-        case .critical: return "Alert when a limit drops critically low"
-        case .warning: return "Alert when a limit requires your attention"
-        case .closeToRunningOut: return "A limit may run out before its reset"
-        case .useItOrLoseIt: return "Over 50% left a day before its reset"
-        }
-    }
-
     var notificationTitle: String {
         switch self {
-        case .critical: return "Critical"
-        case .warning: return "Warning"
-        case .closeToRunningOut: return "Will Run Out"
-        case .useItOrLoseIt: return "Use It or Lose It"
+        case .critical: return String(localized: "Critical")
+        case .warning: return String(localized: "Warning")
+        case .burningFast: return String(localized: "Burning Fast")
+        case .useItOrLoseIt: return String(localized: "Use It or Lose It")
         }
     }
 
     func body(_ limits: PriorityLimits) -> String {
         switch self {
-        case .critical: return "\(limits.critical)% or less left for this window."
-        case .warning: return "\(limits.warning)% or less left for this window."
-        case .closeToRunningOut: return "May run out before the limit resets."
-        case .useItOrLoseIt: return "Over 50% left, resets in under 24 hours."
+        case .critical: return String(localized: "\(limits.critical)% or less left for this window.")
+        case .warning: return String(localized: "\(limits.warning)% or less left for this window.")
+        case .burningFast: return String(localized: "May run out before the limit resets.")
+        case .useItOrLoseIt: return String(localized: "Over 50% left, resets in under 24 hours.")
         }
     }
-}
-
-enum PaceBucket: Int, Comparable, Hashable, Sendable {
-    case untracked = -1
-    case healthy
-    case close
-    case runningOut
-
-    static func < (lhs: PaceBucket, rhs: PaceBucket) -> Bool { lhs.rawValue < rhs.rawValue }
 }
 
 struct NotificationState: Equatable, Sendable {
     var resetsAt: Date?
     var firedMilestones: Set<PaceMilestone> = []
-    var previousBucket: PaceBucket = .untracked
+    /// On pace to run out before its reset, or spent, at the last reading with a pace.
+    var wasRunningOut = false
     var previousSeverity: WidgetData.MeterSeverity = .normal
     var primed: Bool = false
 }
@@ -67,24 +50,16 @@ enum PaceNotificationLogic {
         var newState: NotificationState
     }
 
-    static func bucket(for state: WidgetData.MeterState) -> PaceBucket {
-        switch state {
-        case .noData, .unpaced: return .untracked
-        case .healthy: return .healthy
-        case .closeToLimit: return .close
-        case .runningOut, .spent: return .runningOut
-        }
-    }
-
     static func transitions(
         state: WidgetData.MeterState,
         severity: WidgetData.MeterSeverity,
         resetsAt: Date?,
         unusedNearReset: Bool,
-        previous: NotificationState
+        previous: NotificationState,
+        now: Date
     ) -> Transition {
-        var next = carriedOver(previous, resetsAt: resetsAt)
-        let currentBucket = bucket(for: state)
+        var next = carriedOver(previous, resetsAt: resetsAt, now: now)
+        let isRunningOut = state == .runningOut || state == .spent
 
         if state == .noData {
             return Transition(fire: [], newState: next)
@@ -92,7 +67,7 @@ enum PaceNotificationLogic {
 
         if !next.primed {
             next.primed = true
-            next.previousBucket = currentBucket
+            next.wasRunningOut = isRunningOut
             next.previousSeverity = severity
             next.firedMilestones = unusedNearReset ? [.useItOrLoseIt] : []
             return Transition(fire: [], newState: next)
@@ -103,12 +78,11 @@ enum PaceNotificationLogic {
             if !next.firedMilestones.contains(milestone) { fire.append(milestone) }
         }
 
-        if currentBucket != .untracked {
-            let previousBucket = next.previousBucket
-            if currentBucket >= .runningOut, previousBucket < .runningOut { candidate(.closeToRunningOut) }
+        if state != .unpaced {
+            if isRunningOut, !next.wasRunningOut { candidate(.burningFast) }
             // Re-arms only once the pace eases to 90% of the limit, where Priority stops listing it as burning fast.
-            if currentBucket == .healthy { next.firedMilestones.remove(.closeToRunningOut) }
-            next.previousBucket = currentBucket
+            if state == .healthy { next.firedMilestones.remove(.burningFast) }
+            next.wasRunningOut = isRunningOut
         }
 
         if severity == .critical, next.previousSeverity != .critical { candidate(.critical) }
@@ -122,12 +96,12 @@ enum PaceNotificationLogic {
         return Transition(fire: fire, newState: next)
     }
 
-    static func carriedOver(_ previous: NotificationState, resetsAt: Date?) -> NotificationState {
+    static func carriedOver(_ previous: NotificationState, resetsAt: Date?, now: Date) -> NotificationState {
         var next = previous
-        if resetWindowAdvanced(resetsAt: resetsAt, previousReset: previous.resetsAt) {
+        if resetWindowAdvanced(resetsAt: resetsAt, previousReset: previous.resetsAt, now: now) {
             next.firedMilestones = []
             next.previousSeverity = .normal
-            next.previousBucket = .untracked
+            next.wasRunningOut = false
         }
         next.resetsAt = resetsAt ?? previous.resetsAt
         return next
@@ -146,9 +120,11 @@ enum PaceNotificationLogic {
 
     static let resetWindowJitterTolerance: TimeInterval = 1
 
-    static func resetWindowAdvanced(resetsAt: Date?, previousReset: Date?) -> Bool {
+    /// A new window starts only once the old reset has passed. A reset that moves forward before then, like
+    /// OpenCode's rolling Session, is the same window.
+    static func resetWindowAdvanced(resetsAt: Date?, previousReset: Date?, now: Date) -> Bool {
         guard let resetsAt else { return false }
         guard let previousReset else { return true }
-        return resetsAt.timeIntervalSince(previousReset) > resetWindowJitterTolerance
+        return previousReset <= now && resetsAt.timeIntervalSince(previousReset) > resetWindowJitterTolerance
     }
 }

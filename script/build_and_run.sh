@@ -10,10 +10,13 @@ set -euo pipefail
 #     com.robinebers.openusage below;
 #   - ships no Sparkle feed, so it never checks for or installs updates (test updates with a real
 #     signed + notarized release build — that's the only honest way).
+#   - includes the development-only Sample Data switch and a signed sibling demo app. Production
+#     release builds never receive the compile flag or the sibling app.
 #
 # Usage: script/build_and_run.sh [run|build|logs|verify]
 # Env:   CODESIGN_IDENTITY  override signing identity (exact name or hash)
 #        CONFIG             "release" (default) or "debug"
+#        BUNDLE_ID          defaults to com.robinebers.openusage.dev; other identities omit demo code
 
 MODE="${1:-run}"
 CONFIG="${CONFIG:-release}"
@@ -21,13 +24,17 @@ CONFIG="${CONFIG:-release}"
 TARGET_NAME="OpenUsage"                 # SwiftPM target / binary name
 APP_DISPLAY="OpenUsage"                 # user-facing app name
 BUNDLE_ID="${BUNDLE_ID:-com.robinebers.openusage.dev}"
+DEMO_BUNDLE_ID="com.robinebers.openusage.dev.demo"
+DEVELOPMENT_BUILD=false
+[ "$BUNDLE_ID" = "com.robinebers.openusage.dev" ] && DEVELOPMENT_BUILD=true
 MIN_SYSTEM_VERSION="15.0"
 
 ROOT_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)"
 # The dev build is labelled by its commit ("dev (abc1234)" in the footer and About panel), so it never
 # carries a stale release number. Releases take their version from the tag; see script/release.sh.
-APP_VERSION="dev ($(git -C "$ROOT_DIR" rev-parse --short HEAD))"
-APP_BUILD="$(git -C "$ROOT_DIR" rev-list --count HEAD)"
+# A copy without Git history, such as an Amp Mac satellite's mirror of an orb, builds as "dev (unknown)".
+APP_VERSION="dev ($(git -C "$ROOT_DIR" rev-parse --short HEAD 2>/dev/null || echo unknown))"
+APP_BUILD="$(git -C "$ROOT_DIR" rev-list --count HEAD 2>/dev/null || echo 1)"
 DIST_DIR="$ROOT_DIR/dist"
 APP_BUNDLE="$DIST_DIR/$APP_DISPLAY.app"
 APP_CONTENTS="$APP_BUNDLE/Contents"
@@ -35,16 +42,17 @@ APP_MACOS="$APP_CONTENTS/MacOS"
 APP_HELPERS="$APP_CONTENTS/Helpers"
 APP_RESOURCES="$APP_CONTENTS/Resources"
 APP_BINARY="$APP_MACOS/$TARGET_NAME"
+DEMO_APP_BUNDLE="$DIST_DIR/OpenUsage Demo.app"
+DEMO_APP_BINARY="$DEMO_APP_BUNDLE/Contents/MacOS/$TARGET_NAME"
 CLI_BINARY="$APP_HELPERS/openusage"
 INFO_PLIST="$APP_CONTENTS/Info.plist"
 SIGN_ENTITLEMENTS="$ROOT_DIR/script/OpenUsage.local.entitlements.plist"
 
-# Launch from /Applications so the user's running instance is always up to date with the dev build.
 INSTALL_BUNDLE="/Applications/$APP_DISPLAY.app"
 
-# Stop any running dev build (under /Applications or dist/).
 pkill -f "^$INSTALL_BUNDLE/Contents/MacOS/$TARGET_NAME" >/dev/null 2>&1 || true
 pkill -f "^$APP_BINARY" >/dev/null 2>&1 || true
+if "$DEVELOPMENT_BUILD"; then pkill -f "^$DEMO_APP_BINARY" >/dev/null 2>&1 || true; fi
 for pid in $(pgrep -x "$TARGET_NAME" 2>/dev/null || true); do
   running="$(ps -o comm= -p "$pid" 2>/dev/null || true)"
   running="${running%/Contents/MacOS/$TARGET_NAME}"
@@ -54,8 +62,14 @@ for pid in $(pgrep -x "$TARGET_NAME" 2>/dev/null || true); do
 done
 
 echo "==> swift build ($CONFIG)"
-swift build -c "$CONFIG"
-BUILD_DIR="$(swift build -c "$CONFIG" --show-bin-path)"
+BUILD_ARGS=(-c "$CONFIG")
+BUILD_ARTIFACTS="$ROOT_DIR/.build/artifacts"
+if "$DEVELOPMENT_BUILD"; then
+  BUILD_ARGS+=(--scratch-path "$ROOT_DIR/.build/development" -Xswiftc -DOPENUSAGE_DEVELOPMENT)
+  BUILD_ARTIFACTS="$ROOT_DIR/.build/development/artifacts"
+fi
+swift build "${BUILD_ARGS[@]}"
+BUILD_DIR="$(swift build "${BUILD_ARGS[@]}" --show-bin-path)"
 BUILD_BINARY="$BUILD_DIR/$TARGET_NAME"
 BUILD_CLI_BINARY="$BUILD_DIR/openusage-cli"
 
@@ -89,7 +103,7 @@ vtool -set-build-version macos "$MIN_SYSTEM_VERSION" 26.0 -replace -output "$APP
 mv "$APP_BINARY.tmp" "$APP_BINARY"
 chmod +x "$APP_BINARY"
 # Stage every SwiftPM resource bundle produced by the build (the app's own
-# OpenUsage_OpenUsage.bundle, which carries the provider SVGs + model manifest)
+# OpenUsage_OpenUsage.bundle, which carries the provider SVGs)
 # into Contents/Resources, the standard app layout. Bundle.openUsageResources
 # (see Support/ResourceBundle.swift) loads it from there.
 shopt -s nullglob
@@ -97,6 +111,9 @@ for bundle in "$BUILD_DIR"/*.bundle; do
   cp -R "$bundle" "$APP_RESOURCES/$(basename "$bundle")"
 done
 shopt -u nullglob
+
+# SwiftPM copies a string catalog raw, so compile it into the app's own Resources, where Bundle.main finds it.
+xcrun xcstringstool compile "$ROOT_DIR/Sources/OpenUsage/Localizable.xcstrings" --output-directory "$APP_RESOURCES"
 
 # Install the prebuilt app icon, like the release build: actool crashes on the Icon Composer source
 # (assets/AppIcon.icon) on current toolchains, so script/compile_icon.sh regenerates
@@ -113,6 +130,13 @@ cat >"$INFO_PLIST" <<PLIST
 <dict>
   <key>CFBundleExecutable</key>
   <string>$TARGET_NAME</string>
+  <key>CFBundleDevelopmentRegion</key>
+  <string>en</string>
+  <key>CFBundleLocalizations</key>
+  <array>
+    <string>en</string>
+    <string>zh-Hans</string>
+  </array>
   <key>CFBundleIdentifier</key>
   <string>$BUNDLE_ID</string>
   <key>CFBundleName</key>
@@ -169,7 +193,7 @@ fi
 # Embed + sign Sparkle.framework before sealing the app. The executable links Sparkle, so without the
 # embedded framework the build would fail to launch — even though the updater stays dormant here (no
 # SUFeedURL in the Info.plist above; see UpdaterController).
-"$ROOT_DIR/script/embed_sparkle.sh" "$APP_BUNDLE" "$APP_BINARY" "$CODESIGN_IDENTITY" "--options runtime"
+"$ROOT_DIR/script/embed_sparkle.sh" "$APP_BUNDLE" "$APP_BINARY" "$CODESIGN_IDENTITY" "--options runtime" "$BUILD_ARTIFACTS"
 
 if [ -n "$CODESIGN_IDENTITY" ]; then
   # The helper links Sparkle too, so it needs the same disable-library-validation entitlement as the app
@@ -188,6 +212,21 @@ else
   /usr/bin/codesign --force --sign - "$CLI_BINARY" >/dev/null
   /usr/bin/codesign --force --sign - --entitlements "$SIGN_ENTITLEMENTS" "$APP_BUNDLE" >/dev/null
   echo "WARNING: no Apple Development identity found; ad-hoc signed. Run script/setup_local_signing.sh." >&2
+fi
+
+if "$DEVELOPMENT_BUILD"; then
+  echo "==> staging $DEMO_APP_BUNDLE"
+  rm -rf "$DEMO_APP_BUNDLE"
+  ditto "$APP_BUNDLE" "$DEMO_APP_BUNDLE"
+  /usr/libexec/PlistBuddy -c "Set :CFBundleIdentifier $DEMO_BUNDLE_ID" "$DEMO_APP_BUNDLE/Contents/Info.plist"
+  /usr/libexec/PlistBuddy -c "Set :CFBundleName OpenUsage Demo" "$DEMO_APP_BUNDLE/Contents/Info.plist"
+  /usr/libexec/PlistBuddy -c "Set :CFBundleDisplayName OpenUsage Demo" "$DEMO_APP_BUNDLE/Contents/Info.plist"
+  if [ -n "$CODESIGN_IDENTITY" ]; then
+    /usr/bin/codesign --force --options runtime --sign "$CODESIGN_IDENTITY" \
+      --entitlements "$SIGN_ENTITLEMENTS" "$DEMO_APP_BUNDLE" >/dev/null
+  else
+    /usr/bin/codesign --force --sign - --entitlements "$SIGN_ENTITLEMENTS" "$DEMO_APP_BUNDLE" >/dev/null
+  fi
 fi
 
 launch_app() {

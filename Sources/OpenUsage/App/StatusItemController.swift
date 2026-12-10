@@ -52,6 +52,13 @@ class MenuBarPanel: NSPanel {
     override var canBecomeKey: Bool { true }
     override var canBecomeMain: Bool { false }
 
+    override func makeKeyAndOrderFront(_ sender: Any?) {
+        let configuredLevel = level
+        super.makeKeyAndOrderFront(sender)
+        // AppKit can reset the panel to the normal window level on macOS 27 (#1773).
+        level = configuredLevel
+    }
+
     /// A click on the panel while it isn't key (the app deactivated, or a menu or popover took key)
     /// makes it key first. Otherwise AppKit spends the click on making the panel key and the view under
     /// the pointer never sees it, so a double-click on a name reads as one click and opens no rename.
@@ -63,7 +70,7 @@ class MenuBarPanel: NSPanel {
         super.sendEvent(event)
     }
 
-    /// Settings stays mounted offscreen after its first visit, where its shortcut recorder is disabled.
+    /// Settings stays mounted offscreen until the panel closes, where its shortcut recorder is disabled.
     /// A disabled recorder still accepts focus, and then records the next key press as the global
     /// shortcut, so the panel refuses to focus it.
     override func makeFirstResponder(_ responder: NSResponder?) -> Bool {
@@ -79,7 +86,7 @@ class MenuBarPanel: NSPanel {
     func clearStrayFocus() {
         let recording = (firstResponder as? NSTextView)?.delegate is KeyboardShortcuts.RecorderCocoa
         guard recording || !(firstResponder is NSText) else { return }
-        makeFirstResponder(nil)
+        _ = makeFirstResponder(nil)
     }
 }
 
@@ -95,7 +102,9 @@ final class StatusItemController: NSObject {
     private let updater: UpdaterController
     private let statusItem: NSStatusItem
     private var stripGate = StripGate()
-    private var rankingTick: Task<Void, Never>?
+    private var priorityTick: Task<Void, Never>?
+    private var stripWidth: CGFloat = 0
+    private var placementTask: Task<Void, Never>?
     private let panel: MenuBarPanel
     private let heightController: PanelHeightController
     private lazy var outsideClickMonitor = PanelOutsideClickMonitor(
@@ -117,12 +126,7 @@ final class StatusItemController: NSObject {
             rootView: AnyView(
                 DashboardView()
                     .reduceAnimationsWhenRequested()
-                    .environment(container)
-                    .environment(container.layout)
-                    .environment(container.dataStore)
-                    .environment(container.renaming)
-                    .environment(container.popover)
-                    .environment(updater)
+                    .openUsageEnvironment(container, updater: updater)
             )
         )
         self.host = host
@@ -136,8 +140,7 @@ final class StatusItemController: NSObject {
         self.panel = panel
         self.heightController = PanelHeightController(
             panel: panel,
-            currentScreen: { container.popover.screen },
-            currentTab: { container.popover.dashboardTab }
+            currentPage: { PanelPage(container.popover.screen, tab: container.popover.dashboardTab) }
         )
 
         super.init()
@@ -156,9 +159,8 @@ final class StatusItemController: NSObject {
         }
         AppNotifications.shared.registerAsDelegate { [weak self] in
             guard let self else { return }
-            container.popover.screen = .dashboard
+            container.popover.showDashboard(on: .allUsage)
             if panel.isVisible {
-                container.popover.dashboardTab = .allUsage
                 panel.makeKeyAndOrderFront(nil)
                 statusItem.button?.highlight(true)
             } else {
@@ -188,6 +190,34 @@ final class StatusItemController: NSObject {
         button.target = self
         button.action = #selector(statusButtonClicked)
         button.sendAction(on: [.leftMouseUp, .rightMouseUp])
+        let center = NotificationCenter.default
+        for name in [NSWindow.didMoveNotification, NSWindow.didResizeNotification, NSWindow.didChangeScreenNotification] {
+            center.addObserver(self, selector: #selector(schedulePlacement(_:)), name: name, object: button.window)
+        }
+        center.addObserver(self, selector: #selector(schedulePlacement(_:)),
+                           name: NSApplication.didChangeScreenParametersNotification, object: nil)
+        stripWidth = availableStripWidth
+    }
+
+    // AppKit resizes the button and moves it in separate steps. Measuring between them can
+    // make the strip alternate between two widths. Only accept a settled position.
+    @objc private func schedulePlacement(_ notification: Notification) {
+        placementTask?.cancel()
+        placementTask = Task { @MainActor [weak self] in
+            do { try await Task.sleep(for: .milliseconds(180)) } catch { return }
+            guard let self else { return }
+            let width = availableStripWidth
+            guard width != stripWidth else { return }
+            stripWidth = width
+            showStrip()
+        }
+    }
+
+    private var availableStripWidth: CGFloat {
+        guard let window = statusItem.button?.window, let screen = window.screen else { return 0 }
+        return MenuBarStripLayout.availableWidth(
+            rightEdge: window.frame.maxX, screen: screen.frame, rightOfNotch: screen.auxiliaryTopRightArea
+        )
     }
 
     /// Shows a strip only when its content changed: setting even an identical image costs a full
@@ -203,36 +233,35 @@ final class StatusItemController: NSObject {
     }
 
     private func updateImage() {
-        let (accounts, burningFast, limit, updateAvailable) = withObservationTracking {
-            let limit = container.hideFromScreenShare.isConcealing ? .iconOnly : container.dataStore.menuBarLimit
-            let accounts = limit == .iconOnly ? [] : container.dataStore.accounts(in: container.layout.displayGroups)
-            return (accounts, container.dataStore.burningFast, limit, updater.availableUpdateVersion != nil)
+        withObservationTracking {
+            showStrip()
         } onChange: { [weak self] in
             Task { @MainActor [weak self] in
-                try? await Task.sleep(for: .milliseconds(50))
+                // Coalesce a refresh burst without delaying privacy mode.
+                if self?.container.hideFromScreenShare.isConcealing == false {
+                    try? await Task.sleep(for: .milliseconds(50))
+                }
                 self?.updateImage()
             }
         }
-        rankingTick?.cancel()
-        showStrip(accounts: accounts, burningFast: burningFast, limit: limit, updateAvailable: updateAvailable)
+        priorityTick?.cancel()
+        guard container.layout.menuBarPriorityOnly, !container.hideFromScreenShare.isConcealing else { return }
+        // A reset can enter the 24-hour window between reads. Match Priority's cadence
+        // without registering another observation on every tick.
+        priorityTick = Task { [weak self] in
+            while !Task.isCancelled {
+                try? await Task.sleep(for: .seconds(30), tolerance: .seconds(1))
+                guard !Task.isCancelled, let self else { return }
+                self.showStrip()
+            }
+        }
     }
 
-    private func showStrip(accounts: [DashboardAccount], burningFast: BurningFast?, limit: MenuBarLimit, updateAvailable: Bool) {
-        let now = Date()
-        let board = PriorityBoard.make(accounts: accounts, burningFast: burningFast, now: now)
-        var content = MenuBarContentBuilder.build(board: board, limit: limit)
-        content.updateAvailable = updateAvailable
+    private func showStrip() {
+        let items = container.hideFromScreenShare.isConcealing ? [] : container.dataStore.menuBarItems(using: container.layout)
+        let content = MenuBarContent(items: items, updateAvailable: updater.availableUpdateVersion != nil, availableWidth: stripWidth)
         stripGate.show(content) { content in
-            statusItem.button?.image = MenuBarStripRenderer.image(for: content)
-                ?? MenuBarStripRenderer.appIcon
-        }
-        // The pace order can change between provider reads. A tick only reuses the current data;
-        // registering another observation here would multiply subscriptions on every tick.
-        guard board.requiresRankingClock(at: now) else { return }
-        rankingTick = Task { [weak self] in
-            try? await Task.sleep(for: .seconds(30), tolerance: .seconds(1))
-            guard !Task.isCancelled else { return }
-            self?.showStrip(accounts: accounts, burningFast: burningFast, limit: limit, updateAvailable: updateAvailable)
+            statusItem.button?.image = MenuBarStripRenderer.image(for: content) ?? MenuBarStripRenderer.appIcon
         }
     }
 
@@ -255,20 +284,20 @@ final class StatusItemController: NSObject {
         if panel.isVisible { hidePanel() }
 
         let menu = NSMenu()
-        menu.addItem(ClosureMenuItem(title: "Settings", systemSymbol: "gearshape", keyEquivalent: ",") { [weak self] in
-            self?.openSettings()
-        })
+        let settings = menu.addItem(withTitle: String(localized: "Settings"), action: #selector(openSettings), keyEquivalent: ",")
+        settings.target = self
+        settings.image = NSImage(systemSymbolName: "gearshape", accessibilityDescription: nil)
         menu.addItem(.separator())
-        menu.addItem(ClosureMenuItem(title: "Quit OpenUsage", systemSymbol: "power", keyEquivalent: "q") {
-            NSApplication.shared.terminate(nil)
-        })
+        let quit = menu.addItem(withTitle: String(localized: "Quit OpenUsage"), action: #selector(NSApplication.terminate(_:)), keyEquivalent: "q")
+        quit.target = NSApp
+        quit.image = NSImage(systemSymbolName: "power", accessibilityDescription: nil)
 
         statusItem.menu = menu
         statusItem.button?.performClick(nil)
         statusItem.menu = nil
     }
 
-    private func openSettings() {
+    @objc private func openSettings() {
         container.popover.screen = .settings
         if !panel.isVisible {
             showPanel()
@@ -289,7 +318,7 @@ final class StatusItemController: NSObject {
             return
         }
         let buttonRectOnScreen = buttonWindow.convertToScreen(button.convert(button.bounds, to: nil))
-        heightController.prepareForOpening(below: buttonRectOnScreen, tab: dashboardTab)
+        heightController.prepareForOpening(below: buttonRectOnScreen, page: PanelPage(container.popover.screen, tab: dashboardTab))
         container.popover.show(dashboardTab: dashboardTab)
 
         host.layoutSubtreeIfNeeded()
@@ -312,5 +341,16 @@ final class StatusItemController: NSObject {
         statusItem.button?.highlight(false)
         heightController.finishClosing()
     }
+}
 
+extension View {
+    /// Everything the popover's views read from the environment.
+    func openUsageEnvironment(_ container: AppContainer, updater: UpdaterController) -> some View {
+        environment(container)
+            .environment(container.layout)
+            .environment(container.dataStore)
+            .environment(container.renaming)
+            .environment(container.popover)
+            .environment(updater)
+    }
 }

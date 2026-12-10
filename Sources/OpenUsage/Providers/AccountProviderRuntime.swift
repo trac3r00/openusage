@@ -2,16 +2,18 @@ import Foundation
 
 @MainActor
 final class AccountProviderRuntime: ProviderRuntime {
-    private(set) var account: Account
-    private(set) var provider: Provider
+    var account: Account
     private(set) var vault: any CredentialVault
     let http: any HTTPClient
+    var antigravityUsage: @Sendable (UUID) async throws -> Data = { try await AntigravityCLI().usage(profile: $0) }
     let now: () -> Date
     var planRead = SecondaryRead<String>()
     var planBodyRead = SecondaryRead<Data>()
     var codexResetCreditsRead = SecondaryRead<HTTPResponse>()
     var zaiResetsRead = SecondaryRead<[ZAIReset]>()
     var cursorMembershipRead = SecondaryRead<String>()
+    /// Whether the account's Cursor, X and Grok plans are merged, as of the last plan read Cursor answered.
+    var cursorPlansMerged = false
     let usageLedger = UsageLedger()
     let codexCreditsLedger = UsageLedger()
     var claude: ClaudeAccountState
@@ -48,13 +50,9 @@ final class AccountProviderRuntime: ProviderRuntime {
         self.vault = vault
         self.http = http
         self.now = now
-        provider = Self.provider(for: account)
     }
 
-    func update(_ account: Account) {
-        self.account = account
-        provider = Self.provider(for: account)
-    }
+    var provider: Provider { account.provider }
 
     func forgetHourlyReads() {
         planRead.forget()
@@ -67,59 +65,56 @@ final class AccountProviderRuntime: ProviderRuntime {
         claude.forcedReadsPending = true
     }
 
-    static func provider(for account: Account) -> Provider {
-        Provider(
-            id: account.cardID, kind: account.kind, accountLabel: account.label, organization: account.organization,
-            domain: account.domain, hubHost: account.hub?.host
-        )
-    }
-
+    /// The account's resets, one item each, and the claim that spends the chosen one. `expiries` are the
+    /// resets row's own, which list ChatGPT's credits.
     func resetClaimService(
+        expiries: [Date] = [],
         refreshAccount: @escaping @MainActor () async -> WidgetDataStore.RefreshOutcome
     ) -> ResetClaimService? {
+        let items: [ResetItem]
         switch account.kind {
         case .claude:
-            let status = claude.session?.resetGrants.check?.status
-            let now = now()
-            let credits = claudeResetCredits(now: now)
-            return ResetClaimService(
-                accountID: account.cardID,
-                isClaimable: status?.claimableGrantID(now: now) != nil,
-                confirmDetail: status?.confirmDetail(now: now),
-                claimReset: { [self] _, redeemRequestID in await claimClaudeResetGrant(redeemRequestID: redeemRequestID) },
-                refreshAccount: refreshAccount,
-                credits: credits
-            )
+            items = claudeResetGrants(claude.session)?.items(now: now()) ?? []
         case .codex:
-            return ResetClaimService(
-                accountID: account.cardID,
-                isClaimable: true,
-                confirmDetail: nil,
-                claimReset: { [self] expiry, redeemRequestID in
-                    await claimCodexResetCredit(expiringAt: expiry, redeemRequestID: redeemRequestID)
-                },
-                refreshAccount: refreshAccount
-            )
+            items = expiries.map { ResetItem(kind: .full, expiresAt: $0, claim: .codexCredit($0)) }
         case .zai:
-            return ResetClaimService(
-                accountID: account.cardID,
-                isClaimable: false,
-                confirmDetail: nil,
-                claimReset: nil,
-                refreshAccount: refreshAccount,
-                windowResets: unexpiredZAIResets ?? [],
-                claimWindowReset: { [self] reset, requestID in await claimZAIReset(reset, requestID: requestID) }
-            )
-        case .cursor, .antigravity, .copilot, .devin, .grok, .muse, .ollama, .opencodeGo, .openrouter, .anthropicAPI, .mistral:
+            items = ZAIResetsMapper.items(unexpiredZAIResets ?? [])
+        default:
             return nil
         }
+        return ResetClaimService(accountID: account.cardID, items: items, claimReset: claimReset, refreshAccount: refreshAccount)
+    }
+
+    /// Spends one reset. Whatever stops a claim by throwing is logged here and returned as the failure it means.
+    func claimReset(_ claim: ResetClaimRef, requestID: String) async -> ResetClaimOutcome {
+        do {
+            return switch claim {
+            case .claudeGrant(let id): try await claimClaudeResetGrant(id, redeemRequestID: requestID)
+            case .codexCredit(let expiry): try await claimCodexResetCredit(expiringAt: expiry, redeemRequestID: requestID)
+            case .zai(let reset): try await claimZAIReset(reset, requestID: requestID)
+            }
+        } catch {
+            AppLog.error(LogTag.plugin(account.kind.rawValue), "\(account.cardID) reset claim failed: \(error.logDescription)")
+            return .failed(ResetClaimFailure(error))
+        }
+    }
+
+    /// Logs what the provider answered a claim with.
+    func logged(_ outcome: ResetClaimOutcome, answering response: HTTPResponse) -> ResetClaimOutcome {
+        let tag = LogTag.plugin(account.kind.rawValue)
+        if outcome == .success {
+            AppLog.info(tag, "\(account.cardID) reset claim: claimed (HTTP \(response.statusCode))")
+        } else {
+            AppLog.warn(tag, "\(account.cardID) reset claim: \(outcome) (HTTP \(response.statusCode))")
+        }
+        return outcome
     }
 
     func restore(_ snapshot: ProviderSnapshot) {
         switch account.kind {
-        case .claude: restoreClaude(snapshot)
+        case .claude: claude.restored = snapshot
         case .muse: museLastKnown = snapshot.lines
-        case .codex, .cursor, .antigravity, .copilot, .devin, .grok, .ollama, .opencodeGo, .openrouter, .anthropicAPI, .mistral, .zai: break
+        default: break
         }
     }
 
@@ -132,6 +127,10 @@ final class AccountProviderRuntime: ProviderRuntime {
     }
 
     func loadCredential() async throws -> AccountCredential {
+        if account.kind == .antigravity {
+            guard let profile = account.antigravityProfile else { throw refusedCredential }
+            return .antigravity(profile)
+        }
         if let unsavedRenewal {
             await saveRenewal(unsavedRenewal)
             return .oauth(unsavedRenewal)
@@ -153,11 +152,16 @@ final class AccountProviderRuntime: ProviderRuntime {
         if let hub = account.hub {
             return HubRefusal.noToken.error(host: hub.host, upstream: nil)
         }
-        return switch account.authMethod {
-        case .oauth: .signInExpired(account.kind)
-        case .apiKey: .keyRejected("\(account.kind.displayName) rejected the API key.")
-        case .organizationToken: .keyRejected("GitHub rejected the token.")
+        // Each message is returned on its own: some compilers list only the first literal of a switch expression.
+        switch account.authMethod {
+        case .oauth: return .signInExpired(account.kind)
+        case .apiKey: return rejectedAPIKey
+        case .organizationToken: return .keyRejected("GitHub rejected the token.")
         }
+    }
+
+    private var rejectedAPIKey: ProviderError {
+        .keyRejected("\(account.kind.displayName) rejected the API key.")
     }
 
     private func refresh(_ credential: AccountCredential) async throws -> ProviderUsage {
@@ -166,6 +170,7 @@ final class AccountProviderRuntime: ProviderRuntime {
             case .claude: try await refreshClaude(credential)
             case .codex: try await refreshCodex(credential)
             case .cursor: try await refreshCursor(credential)
+            case .amp: try await refreshAmp(credential)
             case .antigravity: try await refreshAntigravity(credential)
             case .copilot: try await refreshCopilot(credential)
             case .devin: try await refreshDevin(credential)
@@ -183,34 +188,39 @@ final class AccountProviderRuntime: ProviderRuntime {
         }
     }
 
+    /// The sign-in's tokens, renewed first when they lapse within `renewWithin`. An early renewal that fails
+    /// keeps the current token.
     func freshTokens(
         _ credential: AccountCredential,
-        grant: @escaping @Sendable (String, any HTTPClient, Date) async throws -> OAuthGrant
+        grant: @escaping @Sendable (String, any HTTPClient, Date) async throws -> OAuthGrant,
+        renewWithin: TimeInterval = OAuthTokens.refreshMargin
     ) async throws -> OAuthTokens {
         guard case .oauth(let tokens) = credential else { throw ProviderError.invalidResponse }
-        guard tokens.needsRefresh(at: now()), let expiresAt = tokens.expiresAt else { return tokens }
+        guard tokens.needsRefresh(at: now(), within: renewWithin), let expiresAt = tokens.expiresAt else { return tokens }
         guard !earlyRenewalIsHeld(expiresAt: expiresAt) else { return tokens }
         do {
             return try await renewedTokens(tokens, grant: grant)
         } catch let error where expiresAt > now() {
             holdEarlyRenewal(after: error)
-            AppLog.warn(.auth, "\(account.cardID) early token renewal failed; keeping the current token: \(error.localizedDescription)")
+            AppLog.warn(.auth, "\(account.cardID) early token renewal failed; keeping the current token: \(error.logDescription)")
             return tokens
         }
     }
 
-    /// The usage read with the sign-in renewed once when the provider refuses the access token (401):
-    /// a token whose expiry the login never reported, or one the provider cut short, is renewed through
-    /// the account's own refresh token and the read retried; a second 401 is the expired sign-in. No
-    /// other answer renews.
+    /// The usage read with the sign-in renewed once when the provider refuses the access token (`renewsOn`,
+    /// a 401 unless the provider says otherwise): a token whose expiry the login never reported, or one the
+    /// provider cut short, is renewed through the account's own refresh token and the read retried; a second
+    /// refusal is the expired sign-in. No other answer renews.
     func authorizedRead(
         _ credential: AccountCredential,
         grant: @escaping @Sendable (String, any HTTPClient, Date) async throws -> OAuthGrant,
+        renewWithin: TimeInterval = OAuthTokens.refreshMargin,
+        renewsOn: (HTTPResponse) -> Bool = { $0.statusCode == 401 },
         read: (OAuthTokens) async throws -> HTTPResponse
     ) async throws -> (tokens: OAuthTokens, response: HTTPResponse) {
-        var tokens = try await freshTokens(credential, grant: grant)
+        var tokens = try await freshTokens(credential, grant: grant, renewWithin: renewWithin)
         var response = try await read(tokens)
-        guard response.statusCode == 401, tokens.refreshToken != nil else { return (tokens, response) }
+        guard renewsOn(response), tokens.refreshToken != nil else { return (tokens, response) }
         AppLog.debug(.auth, "\(account.cardID) usage read unauthorized; renewing the sign-in once")
         tokens = try await renewedTokens(tokens, grant: grant)
         response = try await read(tokens)
@@ -244,13 +254,13 @@ final class AccountProviderRuntime: ProviderRuntime {
         }
         let accountID = tokens.extras["chatgpt_account_id"]
         let resetCredits = await codexResetCredits(after: response, accessToken: tokens.accessToken, accountID: accountID)
-        var usage = try CodexUsageMapper.mapUsageResponse(response, resetCredits: resetCredits, now: now())
+        let mapped = try CodexUsageMapper.mapUsageResponse(response, resetCredits: resetCredits, now: now())
+        var usage = mapped.usage
         let countsSource = CodexHistorySource(
             client: CodexUsageClient(http: http), accessToken: tokens.accessToken, chatGPTAccountID: accountID,
             cardID: account.cardID, report: .counts
         )
-        let planType = ProviderParse.jsonObject(response.body)?["plan_type"] as? String
-        if let report = CodexHistorySource.Report.workspaceCredits(for: planType) {
+        if let report = CodexHistorySource.Report.workspaceCredits(for: mapped.planType) {
             var creditsSource = countsSource
             creditsSource.report = report
             async let counted = refreshHistory(using: countsSource)
@@ -281,7 +291,7 @@ final class AccountProviderRuntime: ProviderRuntime {
     }
 
     private func refreshGrok(_ credential: AccountCredential) async throws -> ProviderUsage {
-        let client = GrokUsageClient(httpClient: http)
+        let client = GrokUsageClient(http: http)
         let (tokens, usage) = try await authorizedRead(credential, grant: GrokLogin.refresh) { tokens in
             try await client.fetchCreditsConfig(accessToken: tokens.accessToken)
         }
@@ -293,6 +303,21 @@ final class AccountProviderRuntime: ProviderRuntime {
         return ProviderUsage(plan: planRead.value, lines: mapped.lines, notice: mapped.notice)
     }
 
+    /// Amp's access token lasts five minutes, so nearly every read renews it first.
+    private func refreshAmp(_ credential: AccountCredential) async throws -> ProviderUsage {
+        let (_, response) = try await authorizedRead(credential, grant: AmpLogin.refresh) { tokens in
+            try await AmpUsageClient(http: http).fetchBalance(accessToken: tokens.accessToken)
+        }
+        try ProviderError.requireSuccess(response, kind: .amp)
+        return try AmpUsageMapper.map(response.body)
+    }
+
+    private func refreshAntigravity(_ credential: AccountCredential) async throws -> ProviderUsage {
+        guard case .antigravity(let profile) = credential else { throw refusedCredential }
+        try Task.checkCancellation()
+        return try await AntigravityUsageMapper.map(antigravityUsage(profile.id))
+    }
+
     private func refreshMuse(_ credential: AccountCredential) async throws -> ProviderUsage {
         guard case .oauth(let tokens) = credential else { throw ProviderError.invalidResponse }
         let account = try await MuseUsageClient(http: http).account(token: tokens.accessToken)
@@ -302,46 +327,13 @@ final class AccountProviderRuntime: ProviderRuntime {
     }
 
     private func refreshCursor(_ credential: AccountCredential) async throws -> ProviderUsage {
-        var tokens = try await cursorTokens(credential)
-        let client = CursorUsageClient(http: http)
-        var usageResponse = try await client.fetchUsage(accessToken: tokens.accessToken)
-        if ProviderError.isAuthFailure(usageResponse) {
-            tokens = try await refreshCursorTokens(tokens)
-            usageResponse = try await client.fetchUsage(accessToken: tokens.accessToken)
+        let (tokens, response) = try await authorizedRead(
+            credential, grant: CursorLogin.refresh, renewWithin: CursorLogin.renewalLead, renewsOn: ProviderError.isAuthFailure
+        ) { tokens in
+            try await CursorUsageClient(http: http, accessToken: tokens.accessToken).connectPost(CursorUsageClient.usageURL)
         }
-        let usage = try ProviderError.requireSuccessJSON(usageResponse, kind: .cursor)
-        return try await cursorUsage(usage, client: client, accessToken: tokens.accessToken)
-    }
-
-    /// Antigravity's usage read with the sign-in renewed once on a 401, the way `authorizedRead` does it
-    /// for one response: a second 401 is the expired sign-in.
-    private func refreshAntigravity(_ credential: AccountCredential) async throws -> ProviderUsage {
-        let tokens = try await freshTokens(credential, grant: AntigravityLogin.refresh)
-        do {
-            return try await antigravityUsage(token: tokens.accessToken)
-        } catch is AntigravityUsageClient.TokenRefused {
-            AppLog.debug(.auth, "\(account.cardID) usage read unauthorized; renewing the sign-in once")
-            let renewed = try await renewedTokens(tokens, grant: AntigravityLogin.refresh)
-            do {
-                return try await antigravityUsage(token: renewed.accessToken)
-            } catch is AntigravityUsageClient.TokenRefused {
-                throw ProviderError.signInExpired(.antigravity)
-            }
-        }
-    }
-
-    private func antigravityUsage(token: String) async throws -> ProviderUsage {
-        let client = AntigravityUsageClient(http: http)
-        if planBodyRead.isDue(at: now()), let codeAssist = try? await client.loadCodeAssist(token: token) {
-            planBodyRead.record(codeAssist, at: now())
-        }
-        let codeAssist = planBodyRead.value
-        let bodies = try await client.quotaSummary(
-            token: token,
-            project: codeAssist.flatMap(AntigravityUsageMapper.parseProject)
-        )
-        guard let lines = AntigravityUsageMapper.parseQuotaSummaries(bodies) else { throw ProviderError.invalidResponse }
-        return ProviderUsage(plan: codeAssist.flatMap(AntigravityUsageMapper.parseLoadCodeAssistPlan), lines: lines)
+        let usage = try ProviderError.requireSuccessJSON(response, kind: .cursor)
+        return try await cursorUsage(usage, client: CursorUsageClient(http: http, accessToken: tokens.accessToken))
     }
 
     private func refreshOllama(_ credential: AccountCredential) async throws -> ProviderUsage {
@@ -357,14 +349,39 @@ final class AccountProviderRuntime: ProviderRuntime {
         return usage
     }
 
+    /// An account added with an API key reads usage alone; the API key can't read the plan.
     private func refreshOpenCode(_ credential: AccountCredential) async throws -> ProviderUsage {
-        guard case .apiKey(let key) = credential else { throw ProviderError.invalidResponse }
-        let response = try await OpenCodeUsageClient(http: http).fetchUsage(apiKey: key)
+        let client = OpenCodeUsageClient(http: http)
+        var signIn: OAuthTokens?
+        let response: HTTPResponse
+        if case .apiKey(let key) = credential {
+            response = try await client.fetchUsage(token: key, orgID: nil)
+        } else {
+            let read = try await authorizedRead(credential, grant: OpenCodeLogin.refresh) { tokens in
+                try await client.fetchUsage(token: tokens.accessToken, orgID: tokens.extras[OpenCodeLogin.orgKey])
+            }
+            signIn = read.tokens
+            response = read.response
+        }
         if response.statusCode == 403, OpenCodeUsageMapper.errorType(in: response) == "EntitlementError" {
             throw ProviderError.unavailable("No OpenCode Go subscription on this account.")
         }
+        if signIn == nil, ProviderError.isAuthFailure(response) { throw rejectedAPIKey }
         try ProviderError.requireSuccess(response, kind: .opencodeGo)
-        return ProviderUsage(plan: OpenCodeUsageMapper.plan, lines: try OpenCodeUsageMapper.meterLines(response))
+        let lines = try OpenCodeUsageMapper.meterLines(response)
+        if let signIn, planRead.isDue(at: now()) {
+            var plan: String?
+            do {
+                let status = try await client.fetchGoStatus(accessToken: signIn.accessToken, orgID: signIn.extras[OpenCodeLogin.orgKey])
+                try ProviderError.requireSuccess(status, kind: .opencodeGo)
+                plan = try OpenCodeUsageMapper.plan(goStatus: status.body)
+            } catch {
+                AppLog.warn(LogTag.plugin("opencode"), "plan lookup failed; retrying in an hour: \(error.logDescription)")
+            }
+            planRead = SecondaryRead()
+            planRead.record(plan, at: now())
+        }
+        return ProviderUsage(plan: planRead.value, lines: lines)
     }
 
     private func refreshZAI(_ credential: AccountCredential) async throws -> ProviderUsage {
@@ -377,7 +394,7 @@ final class AccountProviderRuntime: ProviderRuntime {
         }
         var usage = try ZAIUsageMapper.map(quotaBody: quota.body, subscriptionBody: planBodyRead.value)
         if let resets = await zaiResets(apiKey: key) {
-            usage.lines.append(ZAIResetsMapper.line(resets))
+            usage.lines.append(.resets(count: resets.count, expiriesAt: resets.map(\.expiresAt)))
         }
         return usage
     }
@@ -387,6 +404,7 @@ final class AccountProviderRuntime: ProviderRuntime {
         switch credential {
         case .apiKey(let key): token = key
         case .oauth(let tokens): token = tokens.accessToken
+        case .antigravity: throw ProviderError.signInExpired(.mistral)
         }
         let client = MistralUsageClient(http: http)
         let budget = try await client.fetchBudget(token: token)
@@ -408,7 +426,7 @@ final class AccountProviderRuntime: ProviderRuntime {
     }
 
     private func successBody(_ response: HTTPResponse?) -> Data? {
-        guard let response, (200..<300).contains(response.statusCode) else { return nil }
+        guard let response, response.isSuccess else { return nil }
         return response.body
     }
 
@@ -426,11 +444,11 @@ final class AccountProviderRuntime: ProviderRuntime {
         if case .oauth(let saved) = credential, saved.accessToken == unsavedRenewal?.accessToken { unsavedRenewal = nil }
     }
 
-    func earlyRenewalIsHeld(expiresAt: Date) -> Bool {
+    private func earlyRenewalIsHeld(expiresAt: Date) -> Bool {
         expiresAt > now() && now() < earlyRenewalNotBefore
     }
 
-    func holdEarlyRenewal(after error: Error) {
+    private func holdEarlyRenewal(after error: Error) {
         guard case ProviderError.rateLimited(let retryAfter?) = error else { return }
         earlyRenewalNotBefore = now().addingTimeInterval(retryAfter)
     }
@@ -459,7 +477,7 @@ final class AccountProviderRuntime: ProviderRuntime {
         do {
             try await replaceCredential(.oauth(tokens))
         } catch {
-            AppLog.error(.auth, "\(account.cardID) couldn't save the renewed sign-in; keeping it and retrying: \(error.localizedDescription)")
+            AppLog.error(.auth, "\(account.cardID) couldn't save the renewed sign-in; keeping it and retrying: \(error.logDescription)")
         }
     }
 
@@ -467,8 +485,9 @@ final class AccountProviderRuntime: ProviderRuntime {
     func readSnapshot(using credential: AccountCredential) async throws -> ProviderSnapshot {
         let usage = try await refresh(credential)
         var snapshot = ProviderSnapshot(provider: provider, plan: usage.plan, lines: usage.lines, notice: usage.notice)
+        if case .antigravity(let profile) = credential { snapshot.antigravityProfileID = profile.id }
         snapshot.lineTitles = usage.lineTitles.isEmpty ? nil : usage.lineTitles
-        snapshot.resetCredits = usage.resetCredits.isEmpty ? nil : usage.resetCredits
+        if account.kind == .claude { snapshot.resetGrants = claudeResetGrants(claude.session) }
         HistoryRow.append(to: &snapshot, for: widgetDescriptors, in: usage.history)
         ReportedSpendBreakdowns.append(to: &snapshot, in: usage.history, parts: usage.spendHistories) // PERSONAL BUILD: Total Spend
         return snapshot

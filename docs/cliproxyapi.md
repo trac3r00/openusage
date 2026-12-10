@@ -1,7 +1,7 @@
 # CLIProxyAPI hubs
 
 [CLIProxyAPI](https://github.com/router-for-me/CLIProxyAPI) is a server that keeps sign-ins for
-several people or machines. Connect a hub, and its Claude, ChatGPT, Antigravity, Devin, and Grok
+several people or machines. Connect a hub, and its Claude, ChatGPT, Devin, and Grok
 logins show in OpenUsage as ordinary accounts.
 
 - The hub owns the list of logins. OpenUsage mirrors it.
@@ -21,6 +21,10 @@ An address without a scheme uses https. Plain `http://` works only for this Mac,
 (`localhost`, private or link-local IPs, `.local` names), and Tailscale (`….ts.net`,
 `100.64.0.0/10`, `fd7a:115c:a1e0::/48`).
 
+A hub on the local network needs macOS's Local Network permission. macOS asks the first time
+OpenUsage reaches it. If it was turned off, allow OpenUsage under **System Settings → Privacy &
+Security → Local Network**.
+
 ## Hub accounts
 
 A hub account works like any other account and carries the CLIProxyAPI mark.
@@ -31,21 +35,29 @@ A hub account works like any other account and carries the CLIProxyAPI mark.
 
 ## Staying in sync
 
-OpenUsage reads the hub's login list at launch, when Accounts opens, and about once an hour.
+OpenUsage reads the hub's login list at launch, when Accounts opens, on **⌘R** (or a click on **Next
+update in …**), and about once an hour. ⌘R reads the list before usage, so a login turned off on the
+hub is gone right away.
+
+- A read that finds no network, such as right after launch before macOS lets OpenUsage onto the local
+  network, is tried again over about a minute, like a usage read.
+- A read that fails is tried again at the next update, about 5 minutes later.
+- When the hub tells an account its login is gone, OpenUsage reads the list again at once.
 
 - A login added on the hub appears at the bottom of its provider's accounts.
-- A login removed on the hub disappears once two reads in a row miss it.
+- A login removed on the hub disappears at the next read.
 - A login disabled on the hub disappears. Enabled again, it comes back as a new account.
-- A renamed login, or a ChatGPT login on another workspace, keeps its account, name, and Priority
-  pins.
+- A renamed login, or a ChatGPT login on another workspace, keeps its account, name, and menu bar
+  selections.
 
-Logins for unsupported providers don't show. That includes Cursor, because the hub holds a Cursor
-API key and Cursor's usage reads need OpenUsage's own sign-in.
+Hub logins for Grok Build and Antigravity stay hidden. Add them directly in Accounts. Grok Build needs
+OpenUsage's own sign-in, and [Antigravity](providers.md#antigravity) uses Google's CLI.
 
 ## The hub in Accounts
 
 Each hub has a row under the accounts. A warning sign means the last read failed. The hub's page
-shows the last error, its accounts, and how many logins aren't supported yet.
+shows the last error, its accounts, and how many logins aren't supported yet. That count leaves out
+logins turned off on the hub and files that aren't logins, such as `local-models/catalog.json`.
 
 - **Replace Management Key…** tests the new key before saving it. A refused key keeps the old one.
 - **Remove Hub…** deletes the hub's accounts and key from this Mac. Nothing changes on the hub.
@@ -55,12 +67,13 @@ shows the last error, its accounts, and how many logins aren't supported yet.
 | The card or row says | Fix |
 |---|---|
 | Can't reach the CLIProxyAPI hub at <host> | Start the hub or check the address |
+| macOS is keeping OpenUsage from the CLIProxyAPI hub at <host> | Allow OpenUsage under **System Settings → Privacy & Security → Local Network** |
 | … rejected the management key | **Replace Management Key…** |
 | … blocked this Mac after too many wrong keys | Wait out the 30-minute ban, then replace the key |
 | … only allows management from its own machine | Turn on `allow-remote` in the hub's config |
 | … has its management API turned off | Set a management key in the hub's config, or fix the address |
 | … has no working sign-in for this login | Sign the login in again on the hub |
-| This login is no longer on the CLIProxyAPI hub | Nothing. The next read updates the list |
+| This login is no longer on the CLIProxyAPI hub | Nothing. The account leaves once the hub's list drops it |
 | … couldn't reach Claude / ChatGPT | Check the hub's network |
 | Use https for <host> | Connect with https |
 | This hub doesn't use https | Connect with the http address it gives |

@@ -2,6 +2,7 @@ import AppKit
 import SwiftUI
 
 struct PopoverFooter: View {
+    @Environment(AppContainer.self) private var container
     @Environment(PopoverState.self) private var popover
     @Environment(WidgetDataStore.self) private var dataStore
     @Environment(LayoutStore.self) private var layout
@@ -15,13 +16,18 @@ struct PopoverFooter: View {
             if screen == .dashboard {
                 HStack(alignment: .center, spacing: 8) {
                     footerIdentity
-                    Spacer(minLength: 8)
-                    if popover.dashboardTab == .priority, liveBoard.hasRows { copyPriorityButton }
+                        .frame(maxWidth: .infinity, alignment: .leading)
+                    if popover.dashboardTab == .allUsage {
+                        if !layout.displayGroups.isEmpty { customizeButton }
+                    } else if liveBoard.hasRows {
+                        copyPriorityButton
+                    }
                     optionsMenu
                 }
                 .padding(.horizontal, 4)
-            } else if screen == .accounts, popover.customizeProviderID == nil, popover.customizeHubID == nil {
+            } else if screen == .accounts, popover.accountsPage == .list {
                 addAccountButton
+                    .transition(.asymmetric(insertion: .opacity.animation(Motion.navigation), removal: .identity))
             } else {
                 EmptyView()
             }
@@ -32,13 +38,14 @@ struct PopoverFooter: View {
         .padding(.bottom, PanelMetrics.margin)
         .frame(maxWidth: .infinity)
         .overlay(alignment: .top) {
-            if screen == .dashboard, popover.shareNotice.value {
+            if screen == .dashboard, let id = popover.shareNotice.id {
                 shareCopiedPill
+                    .id(id)
+                    .transition(.scale(scale: 0.85).combined(with: .opacity))
                     .offset(y: -34)
             }
         }
-        .animation(Motion.spring, value: popover.shareNotice.value)
-        .animation(Motion.spring, value: popover.shareNotice.trigger)
+        .animation(Motion.spring, value: popover.shareNotice.id)
     }
 
     private var addAccountButton: some View {
@@ -51,14 +58,16 @@ struct PopoverFooter: View {
     }
 
     private var liveBoard: PriorityBoard {
-        dataStore.priorityBoard(in: layout.displayGroups, pinned: layout.state.priorityPinIDs, now: Date(), hidingEmails: true)
+        dataStore.priorityBoard(in: layout.displayGroups, now: Date(), hidingEmails: !container.hideFromScreenShare.isEnabled)
     }
 
     /// Copies the Priority tab as a picture. It reads the live board when clicked.
     private var copyPriorityButton: some View {
         Button {
-            guard ShareCardRenderer.copy(PriorityShareCard(board: liveBoard, now: Date(), appearance: colorScheme), named: "priority") else { return }
-            popover.shareNotice.present(true)
+            guard ShareCardRenderer.copy(PriorityShareCard(
+                board: liveBoard, now: Date(), appearance: colorScheme, blursAccountNames: container.hideFromScreenShare.isEnabled
+            ), named: "priority") else { return }
+            popover.shareNotice.present()
         } label: {
             Image(systemName: "doc.on.doc")
                 .font(.system(size: 12, weight: .semibold))
@@ -68,6 +77,30 @@ struct PopoverFooter: View {
         }
         .buttonStyle(.plain)
         .accessibilityLabel("Copy Priority Screenshot")
+    }
+
+    private var customizeButton: some View {
+        let editing = popover.isCustomizingMenuBar
+        return Button { popover.isCustomizingMenuBar.toggle() } label: {
+            // Both titles size the capsule so Done stays under the pointer in every language.
+            ZStack {
+                Label("Customize", systemImage: "switch.2")
+                    .labelStyle(.titleAndIcon)
+                    .opacity(editing ? 0 : 1)
+                Text("Done")
+                    .foregroundStyle(.white)
+                    .opacity(editing ? 1 : 0)
+            }
+            .font(.system(size: 12, weight: .medium))
+            .padding(.horizontal, 10)
+            .frame(height: 26)
+            .background(editing ? Color.accentColor : Theme.controlFill, in: Capsule())
+            .contentShape(Capsule())
+            .animation(Motion.modeSwitch, value: editing)
+        }
+        .buttonStyle(.plain)
+        .fixedSize()
+        .accessibilityLabel(editing ? Text("Done") : Text("Customize Menu Bar"))
     }
 
     /// The Options pull-down behind a round button. Check for Updates… stays listed on every build and
@@ -108,7 +141,7 @@ struct PopoverFooter: View {
             }
             .keyboardShortcut("q")
         } label: {
-            Image(systemName: "ellipsis")
+            Image(systemName: "gearshape")
                 .font(.system(size: 13, weight: .semibold))
                 .frame(width: 26, height: 26)
                 .background(Theme.controlFill, in: Circle())
@@ -122,12 +155,18 @@ struct PopoverFooter: View {
     }
 
     private var shareCopiedPill: some View {
-        TransientPill(
-            systemImage: "checkmark.circle.fill",
-            text: "Copied to clipboard",
-            tint: Theme.positive,
-            trigger: popover.shareNotice.trigger
-        )
+        HStack(spacing: 5) {
+            Image(systemName: "checkmark.circle.fill")
+                .font(.system(size: 11, weight: .semibold))
+            Text(String(localized: "Copied to clipboard"))
+                .font(.system(size: 12, weight: .semibold))
+        }
+        .foregroundStyle(Theme.positive)
+        .padding(.horizontal, 10)
+        .padding(.vertical, 6)
+        .background(.regularMaterial, in: Capsule())
+        .overlay(Capsule().strokeBorder(.separator, lineWidth: 0.5))
+        .shadow(color: .black.opacity(0.12), radius: 6, y: 2)
     }
 
     /// The version over the refresh countdown, as 0.7 showed them.
@@ -135,7 +174,11 @@ struct PopoverFooter: View {
         VStack(alignment: .leading, spacing: 0) {
             Text("OpenUsage \(AppInfo.version)")
             if !layout.displayGroups.isEmpty { nextUpdateButton }
+            #if OPENUSAGE_DEVELOPMENT
+            DemoDataLabel()
+            #endif
         }
+        .lineLimit(1)
         .font(.caption2)
         .foregroundStyle(.secondary)
     }
@@ -158,28 +201,31 @@ struct PopoverFooter: View {
         }
         .buttonStyle(.plain)
         .keyboardShortcut("r", modifiers: .command)
-        .hoverTooltip("Refresh now (⌘R)")
+        .hoverTooltip(String(localized: "Refresh now (⌘R)"))
         .disabled(isUpdating)
     }
 
     private var isUpdating: Bool {
-        !dataStore.refreshingProviderIDs.isEmpty
+        container.isRefreshingNow || !dataStore.refreshingProviderIDs.isEmpty
     }
 
     private func refreshNow() {
         guard !isUpdating else { return }
-        Task { await dataStore.refreshAll(force: true) }
+        Task { await container.refreshNow() }
     }
 
     private func updateStatusText(now: Date) -> String {
-        if isUpdating { return "Updating…" }
+        if isUpdating { return String(localized: "Updating…") }
+        if !container.accounts.accounts.contains(where: { $0.kind.refreshesAutomatically }) {
+            return String(localized: "Refresh")
+        }
         let base = dataStore.lastRefreshAt ?? now
         let remaining = max(0, base.addingTimeInterval(RefreshSetting.interval).timeIntervalSince(now))
         let totalSeconds = Int(remaining.rounded(.up))
         if totalSeconds >= 60 {
             let minutes = Int((Double(totalSeconds) / 60).rounded(.up))
-            return "Next update in \(minutes)m"
+            return String(localized: "Next update in \(minutes)m")
         }
-        return "Next update in \(totalSeconds)s"
+        return String(localized: "Next update in \(totalSeconds)s")
     }
 }

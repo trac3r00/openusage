@@ -4,46 +4,9 @@ import XCTest
 final class ResetDisplayTests: XCTestCase {
     private let now = Date(timeIntervalSince1970: 1_800_000_000)
 
-    private func utcCalendar() -> Calendar {
-        var calendar = Calendar(identifier: .gregorian)
-        calendar.timeZone = TimeZone(identifier: "UTC")!
-        return calendar
-    }
-
-    func testWhenLabelBucketsTheDayAndCollapsesImminentDeadlines() {
-        let calendar = utcCalendar()
-        let now = calendar.date(from: DateComponents(year: 2024, month: 6, day: 1, hour: 12))!
-
-        XCTAssertEqual(Formatters.whenLabel(at: now.addingTimeInterval(2 * 3600 + 360), mode: .relative, now: now), "2h 6m")
-        XCTAssertTrue(Formatters.whenLabel(at: now.addingTimeInterval(2 * 3600),
-                                           mode: .absolute, now: now, calendar: calendar)!.hasPrefix("today at "))
-
-        let tomorrow = calendar.date(byAdding: .day, value: 1, to: now)!.addingTimeInterval(3600)
-        XCTAssertTrue(Formatters.whenLabel(at: tomorrow,
-                                           mode: .absolute, now: now, calendar: calendar)!.hasPrefix("tomorrow at "))
-
-        let later = calendar.date(byAdding: .day, value: 5, to: now)!
-        let label = Formatters.whenLabel(at: later, mode: .absolute, now: now, calendar: calendar)!
-        XCTAssertTrue(label.contains(" at "))
-        XCTAssertFalse(label.hasPrefix("today") || label.hasPrefix("tomorrow"))
-
-        XCTAssertEqual(Formatters.whenLabel(at: now.addingTimeInterval(60), mode: .relative, now: now), "soon")
-        XCTAssertEqual(Formatters.whenLabel(at: now.addingTimeInterval(-1),
-                                            mode: .absolute, now: now, calendar: calendar), "soon")
-    }
-
-    func testFreshSessionWindowReadsNotStartedAndSuppressesPacing() {
-        let period: TimeInterval = 5 * 3600
-        var data = WidgetData(title: "Session", kind: .percent, used: 0, limit: 100)
-        data.sessionStartSignal = .zeroUsage
-        data.periodDurationMs = Int(period * 1000)
-        data.resetsAt = now.addingTimeInterval(period / 2)
-
-        XCTAssertTrue(data.isFreshSessionWindow(now: now))
-        XCTAssertEqual(data.dashboardRow(now: now).mark, .bar(fill: 0, severity: .normal, value: "0%", reset: nil))
-        XCTAssertEqual(data.meterState(now: now), .unpaced)
-
-        XCTAssertFalse(data.isFreshSessionWindow(now: data.resetsAt!.addingTimeInterval(1)))
+    func testWhenLabelCountsDownAndCollapsesImminentDeadlines() {
+        XCTAssertEqual(Formatters.whenLabel(at: now.addingTimeInterval(2 * 3600 + 360), now: now), "2h 6m")
+        XCTAssertEqual(Formatters.whenLabel(at: now.addingTimeInterval(60), now: now), "soon")
     }
 
     func testMissingResetDateSignalKeepsCountdownForSubOnePercentSession() {
@@ -51,15 +14,15 @@ final class ResetDisplayTests: XCTestCase {
         // used == 0 — but its reset date exists precisely because the window started. The row must show
         // the normal countdown, never "not started".
         var data = WidgetData(title: "Session", kind: .percent, used: 0, limit: 100)
-        data.sessionStartSignal = .missingResetDate
+        data.startsOnFirstUse = true
         data.periodDurationMs = 5 * 3600 * 1000
         data.resetsAt = now.addingTimeInterval(2 * 3600)
 
-        XCTAssertFalse(data.isFreshSessionWindow(now: now))
+        XCTAssertFalse(data.isFreshSessionWindow)
         XCTAssertEqual(data.compactResetText(now: now), "2h")
 
         data.resetsAt = nil
-        XCTAssertTrue(data.isFreshSessionWindow(now: now))
+        XCTAssertTrue(data.isFreshSessionWindow)
         XCTAssertNil(data.compactResetText(now: now))
     }
 
@@ -69,8 +32,15 @@ final class ResetDisplayTests: XCTestCase {
         data.periodDurationMs = Int(period * 1000)
         data.resetsAt = now.addingTimeInterval(period / 2)
 
-        XCTAssertFalse(data.isFreshSessionWindow(now: now))
+        XCTAssertFalse(data.isFreshSessionWindow)
         XCTAssertEqual(data.compactResetText(now: now), "3d 12h")
+    }
+
+    func testALimitResettingMonthsOutCountsDownInMonthsAndDays() {
+        var data = WidgetData(title: "Monthly", kind: .percent, used: 10, limit: 100)
+        data.resetsAt = Calendar.current.date(byAdding: DateComponents(month: 3, day: 17), to: now)
+
+        XCTAssertEqual(data.compactResetText(now: now), "3mo 17d")
     }
 
     func testACapWithoutAResetDateHasNoResetUnderEitherClockSetting() {
@@ -98,8 +68,8 @@ final class ResetDisplayTests: XCTestCase {
     func testResetsPopoverEntriesAreSoonestFirstAndNumbered() {
         let entries = RateLimitResetsDetail.entries(
             from: [
-                now.addingTimeInterval(12 * 24 * 3600 + 18 * 3600),
-                now.addingTimeInterval(WidgetData.expiryCriticalWindow - 3600)
+                (now.addingTimeInterval(12 * 24 * 3600 + 18 * 3600), nil),
+                (now.addingTimeInterval(WidgetData.expiryCriticalWindow - 3600), nil)
             ],
             now: now
         )
@@ -107,31 +77,46 @@ final class ResetDisplayTests: XCTestCase {
         XCTAssertEqual(entries.map(\.number), [1, 2])
         XCTAssertEqual(entries[0].severity, .critical)
         XCTAssertEqual(entries[1].severity, .normal)
-        XCTAssertEqual(entries[1].time.contains(" at "), true)
+        XCTAssertEqual(entries[1].expiry, Formatters.dateAndTime(entries[1].key.date))
+        XCTAssertTrue(entries[1].expiry.contains(" at "), entries[1].expiry)
         XCTAssertEqual(entries[1].countdown, "12d 18h")
     }
 
-    func testResetsPopoverPastDueAndImminentEntriesReadSoonWithNoCountdown() {
+    func testResetsPopoverRowReadsItsKindCountdownAndExpiryWithoutUseBy() {
+        let expiry = now.addingTimeInterval(3 * 24 * 3600)
+        let item = ResetItem(kind: .weekly, expiresAt: expiry, claim: .claudeGrant("g"))
+        let entry = RateLimitResetsDetail.content(count: 1, expiries: [], items: [item], now: now).entries.first
+        let absolute = Formatters.dateAndTime(expiry)
+        XCTAssertEqual(entry?.item?.kind.title, "Weekly Reset")
+        XCTAssertEqual(entry?.expiry, absolute)
+        XCTAssertEqual(entry?.countdown, "3d")
+        XCTAssertEqual(entry?.accessibilityLabel, "Reset 1, Weekly Reset, \(absolute), expires in 3d")
+    }
+
+    func testResetsPopoverPastDueAndImminentEntriesKeepTheirTimeAndReadExpiring() {
         for offset in [-60.0, 180.0] {
-            let entries = RateLimitResetsDetail.entries(from: [now.addingTimeInterval(offset)], now: now)
+            let expiry = now.addingTimeInterval(offset)
+            let entries = RateLimitResetsDetail.entries(from: [(expiry, nil)], now: now)
+            let time = Formatters.dateAndTime(expiry)
 
             XCTAssertEqual(entries.count, 1)
-            XCTAssertEqual(entries[0].time, "Expiring soon")
+            XCTAssertEqual(entries[0].expiry, time)
             XCTAssertNil(entries[0].countdown)
+            XCTAssertEqual(entries[0].accessibilityLabel, "Reset 1, \(time), expiring")
             XCTAssertEqual(entries[0].severity, .critical)
         }
     }
 
     func testResetsPopoverContentResolvesEmptyCountOnlyAndTimeline() {
-        XCTAssertEqual(RateLimitResetsDetail.content(count: 0, expiries: [], now: now), .empty)
+        XCTAssertEqual(RateLimitResetsDetail.content(count: 0, expiries: [], items: [], now: now), .empty)
 
         XCTAssertEqual(
-            RateLimitResetsDetail.content(count: 3, expiries: [], now: now),
+            RateLimitResetsDetail.content(count: 3, expiries: [], items: [], now: now),
             .unknownExpiries(count: 3)
         )
 
         let expiries = [now.addingTimeInterval(4 * 24 * 3600)]
-        guard case .timeline(let entries) = RateLimitResetsDetail.content(count: 1, expiries: expiries, now: now) else {
+        guard case .timeline(let entries) = RateLimitResetsDetail.content(count: 1, expiries: expiries, items: [], now: now) else {
             return XCTFail("expected timeline")
         }
         XCTAssertEqual(entries.count, 1)
@@ -140,20 +125,48 @@ final class ResetDisplayTests: XCTestCase {
     func testClaimingOneOfTwoResetsWithOneExpiryLeavesTheOtherOnTheTimeline() {
         let shared = now.addingTimeInterval(4 * 24 * 3600)
         let later = now.addingTimeInterval(6 * 24 * 3600)
+        let items = [shared, shared, later].map { ResetItem(kind: .full, expiresAt: $0, claim: .codexCredit($0)) }
 
-        let visible = RateLimitResetsDetail.visibleExpiries([shared, shared, later], claimed: [shared: 1])
-        XCTAssertEqual(visible, [shared, later])
-        XCTAssertEqual(RateLimitResetsDetail.visibleExpiries([shared, shared], claimed: [shared: 2]), [])
+        let visible = RateLimitResetsDetail.visibleItems(items, claimed: [.codexCredit(shared): 1])
+        XCTAssertEqual(visible.map(\.expiresAt), [shared, later])
+        XCTAssertEqual(RateLimitResetsDetail.visibleItems(Array(items.prefix(2)), claimed: [.codexCredit(shared): 2]), [])
 
-        let content = RateLimitResetsDetail.content(count: 1, expiries: visible, now: now)
-        XCTAssertEqual(content.entries.map(\.key), [.init(date: shared, ordinal: 0), .init(date: later, ordinal: 0)])
+        let content = RateLimitResetsDetail.content(count: 3, expiries: [], items: items, claimed: [.codexCredit(shared): 1], now: now)
+        XCTAssertEqual(content.entries.map(\.key), [
+            .init(claim: .codexCredit(shared), date: shared, ordinal: 0), .init(claim: .codexCredit(later), date: later, ordinal: 0)
+        ])
     }
 
-    func testCompactDurationAlwaysShowsHoursAtDayScale() {
-        XCTAssertEqual(Formatters.compactDuration(4 * 24 * 3600 + 52 * 60), "4d 0h")
-        XCTAssertEqual(Formatters.compactDuration(9 * 24 * 3600 + 21 * 3600), "9d 21h")
-        XCTAssertEqual(Formatters.compactDuration(5 * 3600), "5h")
-        XCTAssertEqual(Formatters.compactDuration(52 * 60), "52m")
+    func testDurationShowsTheLargestUnitAndTheNextOneDownWithMoForMonths() {
+        var calendar = Calendar(identifier: .gregorian)
+        calendar.timeZone = TimeZone(identifier: "Asia/Dubai")!
+        let start = calendar.date(from: DateComponents(year: 2026, month: 11, day: 10, hour: 9))!
+        func duration(_ components: DateComponents) -> String? {
+            Formatters.duration(from: start, to: calendar.date(byAdding: components, to: start)!, calendar: calendar)
+        }
+        XCTAssertEqual(duration(DateComponents(minute: 45)), "45m")
+        XCTAssertEqual(duration(DateComponents(hour: 4, minute: 12)), "4h 12m")
+        XCTAssertEqual(duration(DateComponents(day: 2, hour: 5)), "2d 5h")
+        XCTAssertEqual(duration(DateComponents(day: 17)), "17d", "no zero tail")
+        XCTAssertEqual(duration(DateComponents(day: 29, hour: 23)), "29d 23h", "just under a month keeps days and hours")
+        XCTAssertEqual(duration(DateComponents(month: 1)), "1mo", "a calendar month, Nov 10 to Dec 10, not 30 days")
+        XCTAssertEqual(duration(DateComponents(day: 30)), "1mo")
+        XCTAssertEqual(duration(DateComponents(month: 3, day: 17)), "3mo 17d")
+        XCTAssertEqual(duration(DateComponents(month: 3, day: 27, hour: 2)), "3mo 27d")
+        XCTAssertEqual(duration(DateComponents(month: 11, day: 29, hour: 23)), "11mo 29d")
+        XCTAssertEqual(duration(DateComponents(month: 14)), "1y 2mo", "12 months on roll into calendar years")
+        XCTAssertEqual(duration(DateComponents(year: 1, day: 5)), "1y", "the unit after years is months, and it's zero")
+        XCTAssertNil(Formatters.duration(from: start, to: start.addingTimeInterval(-60), calendar: calendar))
+        XCTAssertEqual(Formatters.whenLabel(at: calendar.date(byAdding: .month, value: 4, to: start)!, now: start), "4mo",
+                       "the resets popover's countdown")
+    }
+
+    func testDurationRoundsUpToTheMinuteAndDropsZeroTails() {
+        XCTAssertEqual(Formatters.duration(from: now, to: now.addingTimeInterval(4 * 24 * 3600 + 52 * 60)), "4d")
+        XCTAssertEqual(Formatters.duration(from: now, to: now.addingTimeInterval(9 * 24 * 3600 + 21 * 3600)), "9d 21h")
+        XCTAssertEqual(Formatters.duration(from: now, to: now.addingTimeInterval(5 * 3600)), "5h")
+        XCTAssertEqual(Formatters.duration(from: now, to: now.addingTimeInterval(52 * 60 - 30)), "52m")
+        XCTAssertEqual(Formatters.duration(from: now, to: now.addingTimeInterval(1)), "1m")
     }
 
     func testWeekdayTimeShowsMinutesSoTheHourNeverReadsAsADate() {
@@ -165,7 +178,7 @@ final class ResetDisplayTests: XCTestCase {
         XCTAssertEqual(TimeFormatSetting.twentyFourHour.weekdayTime(reset, base: Locale(identifier: "en_US"), timeZone: madrid), "Wed 08:31")
     }
 
-    func testCompactDurationOfAResetTooFarOffForAnIntShowsTheLongestCountdown() {
-        XCTAssertEqual(Formatters.compactDuration(1e300), "6405119470038038d 18h")
+    func testDurationOfAResetTooFarOffForAnIntStillReadsInYears() {
+        XCTAssertEqual(Formatters.duration(from: now, to: now.addingTimeInterval(1e300))?.hasSuffix("y"), true)
     }
 }

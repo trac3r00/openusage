@@ -18,38 +18,30 @@ enum ClaudeUsageMapper {
         return ClaudeResetGrantStatus.parse(body["cedar_ember"])
     }
 
-    static func resetClaimOutcome(from response: HTTPResponse) -> ResetClaimOutcome {
+    /// `next` names the reset Anthropic wants used first, for a claim it refuses as `not_next_grant`.
+    static func resetClaimOutcome(from response: HTTPResponse, next: ResetKind? = nil) -> ResetClaimOutcome {
         // Anthropic answers a token whose scopes don't cover an endpoint with a 403 whose message reads
         // "OAuth token does not meet scope requirement …"; that is the sign-in's grant, not an expiry.
         if response.statusCode == 403, String(decoding: response.body, as: UTF8.self).contains("scope requirement") {
             return .failed(.notPermitted)
         }
-        if ProviderError.isAuthFailure(response) { return .failed(.signInExpired) }
-        guard (200..<300).contains(response.statusCode),
-              let body = ProviderParse.jsonObject(response.body),
-              let result = body["result"] as? String
-        else { return .failed(.refused) }
-        let cooldownUntil = resetDate(body["cooldown_until"])
-        func outcome(_ code: String) -> ResetClaimOutcome? {
-            switch code {
+        return .reading(response) { body in
+            let result = body["result"] as? String
+            return switch result == "unavailable" ? body["reason"] as? String : result {
             case "reset", "already_used": .success
             case "not_limited": .nothingToReset
-            case "ineligible", "no_grant", "unknown_grant", "not_next_grant": .noCredit
+            case "ineligible", "no_grant", "unknown_grant": .noCredit
+            case "not_next_grant": .notNextReset(next: next)
             case "reset_unconfirmed", "stamp_indeterminate": .unconfirmed
-            case "cooldown", "paused", "low_priority_active": .unavailableNow(until: cooldownUntil)
+            case "cooldown", "paused", "low_priority_active": .unavailableNow(until: resetDate(body["cooldown_until"]))
             default: nil
             }
         }
-        if result == "unavailable" {
-            return (body["reason"] as? String).flatMap(outcome) ?? .failed(.refused)
-        }
-        return outcome(result) ?? .failed(.refused)
     }
 
     static func formatLivePlan(profile: ClaudeAccountProfile) -> String? {
         guard let organization = profile.organization, let type = organization.organizationType else { return nil }
-        let raw = (type.hasPrefix("claude_") ? String(type.dropFirst("claude_".count)) : type)
-            .trimmingCharacters(in: .whitespacesAndNewlines)
+        let raw = (type.hasPrefix("claude_") ? String(type.dropFirst("claude_".count)) : type).trimmed
         guard !raw.isEmpty else { return nil }
         let base = raw.titleCased(separator: { $0 == " " }, lowercasingTail: true)
         let tier = organization.rateLimitTier ?? ""
@@ -63,7 +55,8 @@ enum ClaudeUsageMapper {
     /// An Enterprise organization (`organization_type` `claude_enterprise`) is billed by what it spends, so its
     /// Extra Usage is the whole monthly bill, not usage beyond a plan.
     static func lineTitles(plan: String?) -> [String: String] {
-        plan?.hasPrefix("Enterprise") == true ? ["Extra usage spent": "Spend"] : [:]
+        let spend: LocalizedStringResource = "Spend"
+        return plan?.hasPrefix("Enterprise") == true ? ["Extra usage spent": spend.key] : [:]
     }
 
     private static func appendUsageWindow(_ value: Any?, label: String, periodDurationMs: Int, to lines: inout [MetricLine]) {
@@ -113,11 +106,7 @@ enum ClaudeUsageMapper {
     }
 
     static func resetDate(_ value: Any?) -> Date? {
-        if let text = (value as? String)?.trimmingCharacters(in: .whitespacesAndNewlines),
-           !text.isEmpty,
-           let date = OpenUsageISO8601.date(from: text) {
-            return date
-        }
+        if let date = ProviderParse.date(value) { return date }
         guard let number = ProviderParse.number(value), number.isFinite else {
             return nil
         }

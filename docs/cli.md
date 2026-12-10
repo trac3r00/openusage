@@ -1,8 +1,8 @@
 # Command line
 
 `openusage` prints the usage the app last fetched, as JSON, and exits. It never refreshes, signs in,
-reads a credential, or launches the app. The app fetches every 5 minutes while it runs (see
-[Refreshing](refreshing.md)).
+reads a credential, or launches the app. The app fetches most accounts every 5 minutes.
+[Antigravity](providers.md#antigravity) updates at sign-in and on manual [refresh](refreshing.md).
 
 ```sh
 openusage                  # every account
@@ -10,14 +10,14 @@ openusage codex            # every ChatGPT account (the provider id stays codex)
 openusage codex@1a2b3c4d   # one account, by its id
 ```
 
-- The argument is an account id (the `providers` key in the output) or a provider kind: `claude`,
-  `codex`, `cursor`, `antigravity`, `copilot`, `devin`, `grok`, `muse`, `ollama`, `opencode`,
-  `openrouter`, `anthropic-api`, `mistral`, `zai`. Anything else is an error.
+- The argument is an account id (the `providers` key in the output) or a provider kind from the
+  [Resources](#resources) table. Anything else is an error.
+- `--help` and `--version` print and exit.
 - `--force` from 0.7.x is accepted and does nothing. The command says so on stderr.
 
 ## Install on `PATH`
 
-- **Settings → Command Line → Install…** asks for an administrator password, then links
+- **Settings → Advanced → Command Line → Install…** asks for an administrator password, then links
   `/usr/local/bin/openusage` to the helper inside OpenUsage. App updates update the command too.
 - Install replaces a link left by another copy of OpenUsage, such as the one 0.7.x installed.
 - **Uninstall** removes the link. A file at that path that OpenUsage didn't install is left alone, and
@@ -29,7 +29,7 @@ openusage codex@1a2b3c4d   # one account, by its id
 |---|---|
 | 0 | Printed. |
 | 2 | Invalid arguments, or a provider argument that names no account. |
-| 4 | Nothing fetched yet for the named accounts. Open OpenUsage and add or refresh an account. The empty envelope still prints. |
+| 4 | Nothing fetched yet for the named accounts. Open OpenUsage and add or refresh an account. The empty envelope still prints. Also returned when the app's settings can't be opened. |
 
 ## Output
 
@@ -68,12 +68,13 @@ openusage codex@1a2b3c4d   # one account, by its id
 
 | Field | Meaning |
 | --- | --- |
+| `generatedAt` | When the command ran. |
 | `providers` | One entry per account, keyed by account id. An account not fetched yet, or for a provider this version lacks, has no entry. |
-| `displayName` | The provider and account name as the app shows them. |
+| `displayName` | The provider's name, then the account's name when it has its own. A default name such as `OpenRouter Account` is in English, whatever the app's language. |
 | `plan` | The plan the provider reports. |
 | `fetchedAt` | When the app last fetched the account successfully. |
 | `expiresAt` | 10 minutes after `fetchedAt`, two refresh intervals. |
-| `stale` | `expiresAt` has passed. The app isn't running, or its refreshes of that account are failing. |
+| `stale` | `expiresAt` has passed. For Antigravity, refresh manually to update the reading. |
 
 Each resource is one value with a `unit`:
 
@@ -82,7 +83,7 @@ Each resource is one value with a `unit`:
 - `resetsAt`, `windowSeconds`, and `expiresAt` (a list of instants for a balance of resets) appear
   only when the provider supplies them.
 - A resource with no current value is left out, not shown as zero.
-- `unit` follows the provider's live format. Cursor `totalUsage` is `percent`, or `requests` on
+- `unit` follows the provider's live format. Grok Build `totalUsage` is `percent`, or `requests` on
   request-based Enterprise plans. Copilot `premiumCredits` is `percent` on paid plans, or a
   `credits` count on org-managed seats that only report personal usage. Claude `extraUsage` is the
   account's billing currency, such as `usd` or `eur`.
@@ -92,24 +93,23 @@ account's right-click menu.
 
 ### Resources
 
-| Provider | Resource keys |
-| --- | --- |
-| Claude | `session`, `weekly`, `sonnet`, `fable`, `extraUsage`, `rateLimitResets` |
-| ChatGPT (`codex`) | `session`, `weekly`, `spark`, `sparkWeekly`, `credits`, `rateLimitResets` |
-| Cursor | `totalUsage`, `grokBot`, `autoUsage`, `apiUsage`, `onDemand`, `requests`, `credits` |
-| Antigravity | `geminiSession`, `geminiWeekly`, `argonWeekly`, `nonGeminiSession`, `nonGeminiWeekly` |
-| Copilot | `premiumCredits`, `extraUsage`, `chat`, `completions`; an organization account: `orgCredits`, `orgSpend` |
-| Devin | `daily`, `weekly`, `extraUsageBalance` |
-| Grok | `weekly` |
-| Muse Code | `session`, `weekly` |
-| Ollama | `session`, `weekly`, `monthly`, `purchasedCredits` |
-| OpenCode | `session`, `weekly`, `monthly` |
-| OpenRouter | `balance`, `keyLimit` |
-| Anthropic API (`anthropic-api`) | None: its rows are spend periods |
-| Mistral | `vibe`, `api` |
-| Z.ai | `session`, `weekly`, `webSearches`, `rateLimitResets` |
+| Provider | Kind | Resource keys |
+| --- | --- | --- |
+| Claude | `claude` | `session`, `weekly`, `sonnet`, `fable`, `extraUsage`, `rateLimitResets` |
+| ChatGPT | `codex` | `session`, `weekly`, `spark`, `sparkWeekly`, `credits`, `rateLimitResets` |
+| Grok Build | `cursor` | `totalUsage`, `grokBot`, `autoUsage`, `apiUsage`, `onDemand`, `requests`, `credits` |
+| Amp | `amp` | `agentUsage`, `orbHours`, `free`, `credits` |
+| Antigravity | `antigravity` | `geminiSession`, `geminiWeekly`, `argonWeekly`, `nonGeminiSession`, `nonGeminiWeekly` |
+| Copilot | `copilot` | `premiumCredits`, `extraUsage`, `chat`, `completions` |
+| Copilot organization | `copilot` | `orgCredits`, `orgSpend` |
+| Devin | `devin` | `daily`, `weekly`, `extraUsageBalance` |
+| Grok | `grok` | `weekly` |
+| Muse Code | `muse` | `session`, `weekly` |
+| Ollama | `ollama` | `session`, `weekly`, `monthly`, `purchasedCredits` |
+| OpenCode | `opencode` | `session`, `weekly`, `monthly` |
+| OpenRouter | `openrouter` | `balance`, `keyLimit` |
+| Z.ai | `zai` | `session`, `weekly`, `webSearches`, `rateLimitResets` |
 
 - ChatGPT `credits` is `0` when the balance is empty, and absent when ChatGPT reports no balance.
-- Antigravity `argonWeekly` is the Gemini 4 Argon weekly quota, absent when the account has none.
 - Charts, subtitles, badges, layout, and spend periods (such as OpenRouter's today, week, and month)
   aren't in the output.

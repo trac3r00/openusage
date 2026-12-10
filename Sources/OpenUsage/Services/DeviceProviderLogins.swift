@@ -30,12 +30,11 @@ struct CopilotLogin: ProviderLogin {
             http: http,
             prompt: prompt
         )
-        let profile = try await LoginHTTP.get(domain.apiURL("/user"), bearerToken: token.accessToken, using: http, headers: [
+        let user = try await http.get(domain.apiURL("/user"), bearer: token.accessToken, headers: [
             "Accept": "application/vnd.github+json",
             "User-Agent": "OpenUsage",
             "X-GitHub-Api-Version": "2022-11-28"
-        ])
-        let user = try LoginHTTP.decode(GitHubUser.self, from: profile)
+        ]).decoded(GitHubUser.self)
         let userID = user.id.map(String.init) ?? user.login
         var identity = "github:\(userID)"
         if case .enterprise(let host) = domain {
@@ -49,7 +48,7 @@ struct CopilotLogin: ProviderLogin {
     /// An enterprise sign-in reads usage once, so an account without a Copilot seat is never added.
     private func requireSeat(token: String, login: String) async throws {
         let usage = try await CopilotUsageClient(http: http).fetchUsage(token: token, domain: domain)
-        guard !(200..<300).contains(usage.statusCode) else { return }
+        guard !usage.isSuccess else { return }
         AppLog.warn(LogTag.auth("copilot"), "seat check on \(domain.host) failed with HTTP \(usage.statusCode)")
         if ProviderError.isAuthFailure(usage) || usage.statusCode == 404 {
             throw ProviderError.unavailable("\(login) has no Copilot seat on \(domain.host). Ask your GitHub admin for one, then try again.")
@@ -75,8 +74,10 @@ struct GrokLogin: ProviderLogin {
             http: http,
             prompt: prompt
         )
-        let claims = ProviderParse.jwtPayloadData(token.accessToken).flatMap { try? JSONDecoder().decode(GrokIDClaims.self, from: $0) }
-        return (claims?.email ?? "Grok Account", .oauth(token.tokens(extras: (claims?.sub ?? claims?.email).map { [OAuthTokens.identityKey: $0] } ?? [:])))
+        let claims = ProviderParse.jwtPayload(token.accessToken)
+        let email = claims?["email"] as? String
+        let identity = claims?["sub"] as? String ?? email
+        return (email ?? ProviderKind.grok.displayName, .oauth(token.tokens(extras: identity.map { [OAuthTokens.identityKey: $0] } ?? [:])))
     }
 }
 
@@ -106,55 +107,112 @@ struct MuseLogin: ProviderLogin {
     }
 }
 
+/// Amp's device sign-in, under the Amp CLI's own public WorkOS client and through the page `amp login`
+/// opens, which carries the browser's Amp session to the confirm step. The account takes the address
+/// Amp's usage text reports for it, so the sign-in proves it can read usage.
+struct AmpLogin: ProviderLogin {
+    static let clientID = "client_01JNSEYM3V0J5AXK4YXNXRXTGP"
+    static let authenticateURL = URL(string: "https://authapi.ampcode.com/user_management/authenticate")!
+    var http: any HTTPClient = URLSessionHTTPClient()
+
+    func login(prompt: @Sendable (LoginPrompt) async -> Void, pastedCode: AsyncStream<String>) async throws -> (label: String, credential: AccountCredential) {
+        let token = try await deviceAuthorization(
+            provider: "Amp",
+            startURL: URL(string: "https://authapi.ampcode.com/user_management/authorize/device")!,
+            tokenURL: Self.authenticateURL,
+            clientID: Self.clientID,
+            scopes: nil,
+            verificationPage: URL(string: "https://ampcode.com/auth/cli/device")!,
+            deniedMessage: "Amp device sign-in was denied.",
+            http: http,
+            prompt: prompt
+        )
+        let balance = try await AmpUsageClient(http: http).fetchBalance(accessToken: token.accessToken)
+        try ProviderError.requireSuccess(balance, kind: .amp)
+        let userID = ProviderParse.jwtPayload(token.accessToken)?["sub"] as? String
+        return (AmpUsageMapper.email(balance.body) ?? ProviderKind.amp.displayName, .oauth(OAuthTokens(
+            accessToken: token.accessToken,
+            refreshToken: token.refreshToken,
+            expiresAt: ProviderParse.jwtExpiry(token.accessToken),
+            extras: userID.map { [OAuthTokens.identityKey: "amp:\($0)"] } ?? [:]
+        )))
+    }
+}
+
+/// OpenCode Console's device sign-in, under the OpenCode CLI's own public client: the flow `opencode` runs to
+/// connect a Console account. The token is scoped to the workspace picked on the confirm page and reads
+/// both Go usage and the Go plan; the account takes the member's email, and each workspace is its own account.
+struct OpenCodeLogin: ProviderLogin {
+    static let clientID = "opencode-cli"
+    static let tokenURL = URL(string: "https://opencode.ai/console/auth/device/token")!
+    /// Where the sign-in keeps the workspace it chose; every read names it.
+    static let orgKey = "org_id"
+    var http: any HTTPClient = URLSessionHTTPClient()
+
+    func login(prompt: @Sendable (LoginPrompt) async -> Void, pastedCode: AsyncStream<String>) async throws -> (label: String, credential: AccountCredential) {
+        let token = try await deviceAuthorization(
+            provider: "OpenCode",
+            startURL: URL(string: "https://opencode.ai/console/auth/device/code")!,
+            tokenURL: Self.tokenURL,
+            clientID: Self.clientID,
+            scopes: nil,
+            startFields: ["supports_org_scope": "true"],
+            deniedMessage: "OpenCode device sign-in was denied.",
+            http: http,
+            prompt: prompt
+        )
+        guard let orgID = token.orgID else { throw LoginError.invalidResponse }
+        let user = try await http.get(
+            URL(string: "https://opencode.ai/console/api/user")!, bearer: token.accessToken, headers: ["x-org-id": orgID]
+        ).decoded(OpenCodeUser.self)
+        let extras = [OAuthTokens.identityKey: "opencode:\(user.id):\(orgID)", Self.orgKey: orgID]
+        return (user.email, .oauth(token.tokens(extras: extras)))
+    }
+}
+
 struct CursorLogin: ProviderLogin {
     var http: any HTTPClient = URLSessionHTTPClient()
 
     func login(prompt: @Sendable (LoginPrompt) async -> Void, pastedCode: AsyncStream<String>) async throws -> (label: String, credential: AccountCredential) {
         let pkce = PKCE.generate()
         let uuid = UUID().uuidString
-        var components = URLComponents(string: "https://cursor.com/loginDeepControl")!
-        components.queryItems = [
+        let authorizeURL = URL(string: "https://cursor.com/loginDeepControl")!.appending(queryItems: [
             URLQueryItem(name: "challenge", value: pkce.challenge),
             URLQueryItem(name: "uuid", value: uuid),
             URLQueryItem(name: "mode", value: "login"),
             URLQueryItem(name: "redirectTarget", value: "cli")
-        ]
-        guard let authorizeURL = components.url else { throw LoginError.invalidResponse }
+        ])
         await prompt(.browser(authorizeURL, acceptsPastedCode: false))
+        let pollURL = URL(string: "https://api2.cursor.sh/auth/poll")!.appending(queryItems: [
+            URLQueryItem(name: "uuid", value: uuid),
+            URLQueryItem(name: "verifier", value: pkce.verifier)
+        ])
         let token: CursorTokenResponse = try await DeviceCodePoller.poll(interval: 2, expiresIn: 300) { [http] in
-            var poll = URLComponents(string: "https://api2.cursor.sh/auth/poll")!
-            poll.queryItems = [
-                URLQueryItem(name: "uuid", value: uuid),
-                URLQueryItem(name: "verifier", value: pkce.verifier)
-            ]
-            guard let url = poll.url else { return .failed("Cursor sign-in URL was invalid.") }
-            let response = try await LoginHTTP.get(url, using: http)
-            if (200..<300).contains(response.statusCode),
-               let token = try? LoginHTTP.decode(CursorTokenResponse.self, from: response),
+            let response = try await http.get(pollURL)
+            if response.isSuccess,
+               let token = try? response.decoded(CursorTokenResponse.self),
                !token.accessToken.isEmpty, !token.refreshToken.isEmpty {
                 return .complete(token)
             }
             if response.statusCode == 404 || response.statusCode == 202 { return .pending }
-            return .failed("Cursor sign-in failed.")
+            return .failed("Grok Build sign-in failed.")
         }
-        let userID = CursorUsageClient.session(from: token.accessToken)?.userID
-        return (await profileName(accessToken: token.accessToken) ?? "Cursor Account", .oauth(OAuthTokens(
+        let client = CursorUsageClient(http: http, accessToken: token.accessToken)
+        return (await profileName(client) ?? ProviderKind.cursor.displayName, .oauth(OAuthTokens(
             accessToken: token.accessToken,
             refreshToken: token.refreshToken,
             expiresAt: ProviderParse.jwtExpiry(token.accessToken),
-            extras: userID.map { [OAuthTokens.identityKey: "cursor:\($0)"] } ?? [:]
+            extras: client.session.map { [OAuthTokens.identityKey: "cursor:\($0.userID)"] } ?? [:]
         )))
     }
 
-    private func profileName(accessToken: String) async -> String? {
+    private func profileName(_ client: CursorUsageClient) async -> String? {
         do {
-            guard let response = try await CursorUsageClient(http: http).fetchProfile(accessToken: accessToken) else {
-                throw LoginError.invalidResponse
-            }
-            let profile = try LoginHTTP.decode(CursorProfile.self, from: response)
+            guard let response = try await client.sessionGet(CursorUsageClient.profileURL) else { throw LoginError.invalidResponse }
+            let profile = try response.decoded(CursorProfile.self)
             return [profile.email, profile.name].compactMap { $0 }.first { !$0.isEmpty }
         } catch {
-            AppLog.warn(LogTag.auth("cursor"), "profile read failed, naming the account Cursor Account: \(error.localizedDescription)")
+            AppLog.warn(LogTag.auth("cursor"), "profile read failed, naming the account Grok Build Account: \(error.logDescription)")
             return nil
         }
     }
@@ -166,11 +224,10 @@ struct MistralLogin: ProviderLogin {
 
     func login(prompt: @Sendable (LoginPrompt) async -> Void, pastedCode: AsyncStream<String>) async throws -> (label: String, credential: AccountCredential) {
         let pkce = PKCE.generate()
-        let start = try await LoginHTTP.postJSON(Self.signInURL, fields: [
+        let process = try await http.post(Self.signInURL, json: [
             "code_challenge": pkce.challenge,
             "code_challenge_method": "S256"
-        ], using: http)
-        let process = try LoginHTTP.decode(MistralSignInProcess.self, from: start)
+        ]).decoded(MistralSignInProcess.self)
         guard let signInURL = URL(string: process.signInURL), signInURL.scheme == "https",
               let pollURL = URL(string: process.pollURL), pollURL.scheme == "https"
         else {
@@ -178,7 +235,7 @@ struct MistralLogin: ProviderLogin {
         }
         await prompt(.browser(signInURL, acceptsPastedCode: false))
         let exchangeToken: String = try await DeviceCodePoller.poll(interval: 3, expiresIn: 600) { [http] in
-            let response = try await LoginHTTP.get(pollURL, using: http, headers: ["Accept": "application/json"])
+            let response = try await http.get(pollURL, headers: ["Accept": "application/json"])
             if response.statusCode == 410 {
                 return .failed("Mistral sign-in expired.")
             }
@@ -200,17 +257,16 @@ struct MistralLogin: ProviderLogin {
             case "denied":
                 return .failed("Mistral sign-in was denied.")
             case "error":
-                return .failed(poll.message ?? "Mistral sign-in failed.")
+                return .failed(LocalizedStringResource(stringLiteral: poll.message ?? "Mistral sign-in failed."))
             default:
                 return .failed("Mistral sign-in returned an unknown state.")
             }
         }
         let exchangeURL = Self.signInURL.appendingPathComponent(process.processID).appendingPathComponent("exchange")
-        let exchange = try await LoginHTTP.postJSON(exchangeURL, fields: [
+        let exchanged = try await http.post(exchangeURL, json: [
             "exchange_token": exchangeToken,
             "code_verifier": pkce.verifier
-        ], using: http)
-        let exchanged = try LoginHTTP.decode(MistralExchangeResult.self, from: exchange)
+        ]).decoded(MistralExchangeResult.self)
         let apiKey = exchanged.apiKey.trimmingCharacters(in: .whitespacesAndNewlines)
         guard !apiKey.isEmpty else { throw LoginError.invalidResponse }
 
@@ -229,14 +285,12 @@ struct MistralLogin: ProviderLogin {
 
 struct APIKeyLogin: ProviderLogin {
     let kind: ProviderKind
+    var organization: String? = nil
     var http: any HTTPClient = URLSessionHTTPClient()
 
     func login(prompt: @Sendable (LoginPrompt) async -> Void, pastedCode: AsyncStream<String>) async throws -> (label: String, credential: AccountCredential) {
-        var iterator = pastedCode.makeAsyncIterator()
-        guard let value = await iterator.next() else { throw LoginError.cancelled }
-        let key = value.trimmingCharacters(in: .whitespacesAndNewlines)
-        guard !key.isEmpty else { throw LoginError.invalidCode }
-        let account = Account(kind: kind, label: kind.displayName)
+        let key = try await pastedCode.firstPasted()
+        let account = Account(kind: kind, label: kind.displayName, organization: organization)
         let runtime = await AccountProviderRuntime(account: account, vault: KeychainCredentialVault(), http: http)
         do {
             try await runtime.readSnapshot(using: .apiKey(key))
@@ -251,7 +305,7 @@ struct APIKeyLogin: ProviderLogin {
             }
             return (kind.displayName, .apiKey(key))
         }
-        guard kind == .ollama else { return (kind.displayName, .apiKey(key)) }
+        guard kind == .ollama else { return (organization ?? kind.displayName, .apiKey(key)) }
         let accountBody = await MainActor.run { runtime.planBodyRead.value }
         guard let email = accountBody.flatMap(OllamaUsageMapper.email(from:)) else {
             AppLog.warn(LogTag.auth("ollama"), "account read reported no email, naming the account Ollama")
@@ -261,39 +315,22 @@ struct APIKeyLogin: ProviderLogin {
     }
 }
 
-/// Adds an organization's Copilot billing as its own account, checked with one read of the report.
-struct CopilotOrganizationLogin: ProviderLogin {
-    let organization: String
-    var http: any HTTPClient = URLSessionHTTPClient()
-
-    func login(prompt: @Sendable (LoginPrompt) async -> Void, pastedCode: AsyncStream<String>) async throws -> (label: String, credential: AccountCredential) {
-        var iterator = pastedCode.makeAsyncIterator()
-        guard let value = await iterator.next() else { throw LoginError.cancelled }
-        let token = value.trimmingCharacters(in: .whitespacesAndNewlines)
-        guard !token.isEmpty else { throw LoginError.invalidCode }
-        do {
-            _ = try await CopilotUsageClient(http: http).organizationUsage(organization, token: token)
-        } catch ProviderError.keyRejected(let message) {
-            throw ProviderError.unavailable(message)
-        }
-        return (organization, .apiKey(token))
-    }
-}
-
 enum ProviderLoginCatalog {
     static func login(for kind: ProviderKind, method: ProviderAuthMethod, organization: String, domain: GitHubDomain) -> any ProviderLogin {
-        if method == .organizationToken { return CopilotOrganizationLogin(organization: organization) }
+        if method == .organizationToken { return APIKeyLogin(kind: .copilot, organization: organization) }
         if case .apiKey = method { return APIKeyLogin(kind: kind) }
         return switch kind {
         case .claude: ClaudeLogin()
         case .codex: CodexLogin()
         case .cursor: CursorLogin()
+        case .amp: AmpLogin()
         case .antigravity: AntigravityLogin()
         case .copilot: CopilotLogin(domain: domain)
         case .devin: DevinLogin()
         case .grok: GrokLogin()
         case .muse: MuseLogin()
         case .mistral: MistralLogin()
+        case .opencodeGo where method == .oauth: OpenCodeLogin()
         case .ollama, .opencodeGo, .openrouter, .anthropicAPI, .zai: APIKeyLogin(kind: kind)
         }
     }
@@ -305,35 +342,39 @@ private func deviceAuthorization(
     tokenURL: URL,
     clientID: String,
     scopes: String?,
+    startFields: [String: String] = [:],
     headers: [String: String] = [:],
-    deniedMessage: String,
+    verificationPage: URL? = nil,
+    deniedMessage: LocalizedStringResource,
     http: any HTTPClient,
     prompt: @Sendable (LoginPrompt) async -> Void
 ) async throws -> OAuthTokenResponse {
-    var fields = ["client_id": clientID]
+    var fields = startFields
+    fields["client_id"] = clientID
     fields["scope"] = scopes
-    let start = try await LoginHTTP.postForm(startURL, fields: fields, using: http, headers: headers)
-    let device = try LoginHTTP.decode(DeviceCode.self, from: start)
-    let candidates = [device.verificationURIComplete, device.verificationURI].compactMap { $0.flatMap(URL.init(string:)) }
-    guard let verificationURL = candidates.first(where: { $0.scheme == "https" && $0.host?.isEmpty == false }) else {
+    let device = try await http.postForm(startURL, fields, headers: headers).decoded(DeviceCode.self)
+    let page = verificationPage?.appending(queryItems: [URLQueryItem(name: "user_code", value: device.userCode)])
+    let candidates = [page] + [device.verificationURIComplete, device.verificationURI].map { $0.flatMap { URL(string: $0, relativeTo: startURL)?.absoluteURL } }
+    guard let verificationURL = candidates.compactMap({ $0 }).first(where: { $0.scheme == "https" && $0.host?.isEmpty == false }) else {
         throw LoginError.invalidResponse
     }
     await prompt(.deviceCode(userCode: device.userCode, verificationURL: verificationURL))
     return try await DeviceCodePoller.poll(interval: device.interval ?? 5, expiresIn: TimeInterval(device.expiresIn)) {
-        let response = try await LoginHTTP.postForm(tokenURL, fields: [
+        let response = try await http.postForm(tokenURL, [
             "client_id": clientID,
             "device_code": device.deviceCode,
             "grant_type": "urn:ietf:params:oauth:grant-type:device_code"
-        ], using: http, headers: headers)
+        ], headers: headers)
         if let token = try? JSONDecoder().decode(OAuthTokenResponse.self, from: response.body) {
             return .complete(token)
         }
-        return switch ProviderParse.jsonObject(response.body)?["error"] as? String {
-        case "authorization_pending": .pending
-        case "slow_down": .slowDown
-        case "expired_token": .failed("\(provider) device sign-in expired.")
-        case "access_denied": .failed(deniedMessage)
-        default: .failed("\(provider) device sign-in failed.")
+        // Each message is returned on its own: some compilers list only the first literal of a switch expression.
+        switch ProviderParse.jsonObject(response.body)?["error"] as? String {
+        case "authorization_pending": return .pending
+        case "slow_down": return .slowDown
+        case "expired_token": return .failed("\(provider) device sign-in expired.")
+        case "access_denied": return .failed(deniedMessage)
+        default: return .failed("\(provider) device sign-in failed.")
         }
     }
 }
@@ -341,7 +382,7 @@ private func deviceAuthorization(
 private struct DeviceCode: Decodable {
     let deviceCode: String
     let userCode: String
-    let verificationURI: String
+    let verificationURI: String?
     let verificationURIComplete: String?
     let expiresIn: Int
     let interval: TimeInterval?
@@ -370,9 +411,9 @@ private struct CursorProfile: Decodable {
     let name: String?
 }
 
-private struct GrokIDClaims: Decodable {
-    let sub: String?
-    let email: String?
+private struct OpenCodeUser: Decodable {
+    let id: String
+    let email: String
 }
 
 private struct MistralSignInProcess: Decodable, Sendable {

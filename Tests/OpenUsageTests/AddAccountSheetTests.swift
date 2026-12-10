@@ -1,18 +1,19 @@
 import AppKit
 import Observation
 import SwiftUI
-import Vision
 import XCTest
 @testable import OpenUsage
 
 @MainActor
 final class AddAccountSheetTests: QuietWindowTestCase {
     func testKeyboardSelectionOpensSignInAndEscapeReturnsToTheListThenCloses() async throws {
-        let defaults = isolatedDefaults()
         let url = try XCTUnwrap(URL(string: "https://example.com/authorize"))
         var opened: [URL] = []
-        let flow = AddAccountFlow(store: AccountStore(defaults: defaults, vault: InMemoryCredentialVault()), openURL: { opened.append($0) }) { _, _, _, _ in
-            SlowLogin(prompt: .browser(url, acceptsPastedCode: false))
+        let flow = AddAccountFlow(store: makeAccountStore(), openURL: { opened.append($0) }) { _, _, _, _ in
+            StubLogin(prompt: .browser(url, acceptsPastedCode: false)) { _ in
+                try await Task.sleep(for: .seconds(30))
+                return ("late", .oauth(OAuthTokens(accessToken: "access")))
+            }
         }
         let presentation = SheetPresentation()
         let window = show(SheetHost(presentation: presentation, flow: flow), in: .titled, size: CGSize(width: 400, height: 700)).window
@@ -46,31 +47,10 @@ final class AddAccountSheetTests: QuietWindowTestCase {
         XCTAssertFalse(presentation.isPresented, "Cancel on the provider list didn't close the sheet")
     }
 
-    func testAPastedTokenIsMaskedAndAPastedCodeIsNot() async throws {
-        let store = AccountStore(defaults: isolatedDefaults(), vault: InMemoryCredentialVault())
-        let url = try XCTUnwrap(URL(string: "https://example.com/authorize"))
-        let steps: [(provider: ProviderKind, prompt: LoginPrompt, masked: Bool)] = [
-            (.devin, .browserToken(url), true),
-            (.claude, .browser(url, acceptsPastedCode: true), false),
-        ]
-        for (provider, prompt, masked) in steps {
-            let flow = AddAccountFlow(store: store, openURL: { _ in }) { _, _, _, _ in SlowLogin(prompt: prompt) }
-            addTeardownBlock { flow.cancel() }
-            flow.choose(provider)
-            try await waitUntil { flow.prompt != nil }
-            flow.pastedCode = "pasted-secret"
-            let host = show(AddAccountSheet(flow: flow), in: .titled).host
-            try await waitUntil { textFields(in: host).contains { $0.stringValue == "pasted-secret" } }
-            let field = try XCTUnwrap(textFields(in: host).first { $0.stringValue == "pasted-secret" }, "\(provider): no field shows the pasted value")
-            XCTAssertEqual(field is NSSecureTextField, masked, "\(provider): the pasted value is \(masked ? "shown in plain text" : "masked")")
-        }
-    }
-
     func testTheHubSheetShowsTheHintOrTheErrorButNeverBoth() async throws {
-        let hint = "The hub needs remote management turned on. OpenUsage uses https unless you type http://, which works only for this Mac, your local network, or Tailscale."
         let error = "Use https for hub.example.com. OpenUsage uses http only for a hub on this Mac, your local network, or Tailscale."
         let flow = AddAccountFlow(
-            store: AccountStore(defaults: isolatedDefaults(), vault: InMemoryCredentialVault()), connectHub: { _, _ in throw ProviderError.unavailable(error) }
+            store: makeAccountStore(), connectHub: { _, _ in throw ProviderError.unavailable("\(error)") }
         )
         flow.chooseHub()
         flow.hubURL = "http://hub.example.com"
@@ -89,14 +69,7 @@ final class AddAccountSheetTests: QuietWindowTestCase {
     private func readText(in host: NSView) throws -> String {
         let rep = try XCTUnwrap(host.bitmapImageRepForCachingDisplay(in: host.bounds))
         host.cacheDisplay(in: host.bounds, to: rep)
-        let request = VNRecognizeTextRequest()
-        try VNImageRequestHandler(cgImage: XCTUnwrap(rep.cgImage)).perform([request])
-        return (request.results ?? []).compactMap { $0.topCandidates(1).first?.string }.joined(separator: " ")
-    }
-
-    private func textFields(in view: NSView) -> [NSTextField] {
-        if let field = view as? NSTextField { return [field] }
-        return view.subviews.flatMap(textFields(in:))
+        return try recognizedLines(in: XCTUnwrap(rep.cgImage)).joined(separator: " ")
     }
 
     private func press(keyCode: UInt16, character: String, in sheet: NSWindow) {
@@ -133,15 +106,5 @@ private struct SheetHost: View {
             .sheet(isPresented: $presentation.isPresented) {
                 AddAccountSheet(flow: flow)
             }
-    }
-}
-
-private struct SlowLogin: ProviderLogin {
-    let prompt: LoginPrompt
-
-    func login(prompt show: @Sendable (LoginPrompt) async -> Void, pastedCode: AsyncStream<String>) async throws -> (label: String, credential: AccountCredential) {
-        await show(prompt)
-        try await Task.sleep(for: .seconds(30))
-        return ("late", .oauth(OAuthTokens(accessToken: "access")))
     }
 }

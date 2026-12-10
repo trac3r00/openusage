@@ -15,15 +15,22 @@ enum PopoverScreen: Hashable, Sendable {
     }
 }
 
+/// The page Accounts shows: its list, or an account's or a hub's page.
+enum AccountsPage: Hashable, Sendable {
+    case list
+    case account(String)
+    case hub(UUID)
+}
+
 enum SettingsTab: Hashable, Sendable, CaseIterable {
     case general, display, alerts, advanced
 
     var title: String {
         switch self {
-        case .general: "General"
-        case .display: "Display"
-        case .alerts: "Alerts"
-        case .advanced: "Advanced"
+        case .general: String(localized: "General")
+        case .display: String(localized: "Display")
+        case .alerts: String(localized: "Alerts")
+        case .advanced: String(localized: "Advanced")
         }
     }
 
@@ -48,6 +55,7 @@ final class PopoverState {
             // DashboardView reads these on its very next render to slide in from the screen being left.
             screenSlideFrom = oldValue
             screenSlideID += 1
+            isCustomizingMenuBar = false
             if screen != .accounts {
                 customizeProviderID = nil
                 customizeHubID = nil
@@ -61,9 +69,20 @@ final class PopoverState {
     /// The CLIProxyAPI hub whose page Accounts shows. An account opened from it goes back to it.
     var customizeHubID: UUID?
     var isAddingAccount = false
+    var accountsPage: AccountsPage {
+        if let customizeProviderID { return .account(customizeProviderID) }
+        if let customizeHubID { return .hub(customizeHubID) }
+        return .list
+    }
     /// The account the Add Account sheet signs in again, in place of adding a new one.
     var signingInAgainProviderID: String?
-    var dashboardTab = DashboardTab.priority
+    var dashboardTab = DashboardTab.priority {
+        didSet {
+            if dashboardTab != .allUsage { isCustomizingMenuBar = false }
+        }
+    }
+    var isCustomizingMenuBar = false
+
     var settingsTab = SettingsTab.general
     /// Whether the popover is on-screen. `StatusItemController` flips it at its show/hide chokepoints,
     /// synchronously with `makeKeyAndOrderFront`/`orderOut`, and `DashboardView` re-seeds the panel
@@ -72,16 +91,20 @@ final class PopoverState {
     /// user on-screen. Never persisted.
     var popoverShown = false
 
-    let shareNotice = TransientNotice<Bool>(clearedValue: false, timeout: .seconds(2.5))
+    let shareNotice = TransientNotice(timeout: .seconds(2.5))
 
     @discardableResult
     func back() -> Bool {
+        if isCustomizingMenuBar {
+            isCustomizingMenuBar = false
+            return true
+        }
         if customizeProviderID != nil {
-            withAnimation(Motion.navigation) { customizeProviderID = nil }
+            customizeProviderID = nil
             return true
         }
         if customizeHubID != nil {
-            withAnimation(Motion.navigation) { customizeHubID = nil }
+            customizeHubID = nil
             return true
         }
         guard screen != .dashboard else { return false }
@@ -108,6 +131,7 @@ final class PopoverState {
     }
 
     func showDashboard(on tab: DashboardTab) {
+        isCustomizingMenuBar = false
         dashboardTab = tab
         withAnimation(Motion.modeSwitch) { screen = .dashboard }
     }
@@ -118,6 +142,7 @@ final class PopoverState {
     }
 
     func reset() {
+        isCustomizingMenuBar = false
         if screen != .dashboard { screen = .dashboard }
         settingsTab = .general
         shareNotice.clear()

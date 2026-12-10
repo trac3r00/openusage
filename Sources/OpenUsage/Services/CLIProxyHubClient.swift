@@ -1,4 +1,5 @@
 import Foundation
+import Network
 
 /// The two management endpoints OpenUsage calls on a CLIProxyAPI hub: the login listing, and
 /// `api-call`, which sends a request upstream with the hub's own token in place of `$TOKEN$`. Every
@@ -8,6 +9,8 @@ struct CLIProxyHubClient: Sendable {
 
     let http: any HTTPClient
     let gate: CLIProxyHubGate
+    /// Called with the hub's id, before the error is thrown, when the hub answers that a login is gone.
+    var loginMissing: @Sendable (UUID) async -> Void = { _ in }
 
     func logins(hubID: UUID, url: URL, key: String) async throws -> [HubLogin] {
         let response = try await management("GET", "auth-files", hubID: hubID, url: url, key: key)
@@ -25,7 +28,7 @@ struct CLIProxyHubClient: Sendable {
         var components = URLComponents(url: url, resolvingAgainstBaseURL: false)
         components?.scheme = "http"
         guard url.scheme == "https", let plain = components?.url, CLIProxyHub.allowsKey(at: plain),
-              (try? await http.send(HTTPRequest(method: "GET", url: plain, timeout: 5)))?.statusCode == 200
+              (try? await http.get(plain, timeout: 5))?.statusCode == 200
         else { return nil }
         return plain
     }
@@ -97,15 +100,43 @@ struct CLIProxyHubClient: Sendable {
         } catch is CancellationError {
             throw CancellationError()
         } catch {
-            AppLog.warn(LogTag.auth("cliproxy"), "\(host) \(path) unreachable: \(error.localizedDescription)")
-            throw ProviderError.unreachable("Can’t reach the CLIProxyAPI hub at \(host).")
+            let reason = (error as? URLError)?.networkPathUnsatisfiedReason ?? nw_path_unsatisfied_reason_not_available
+            throw Self.unreachable(host: host, path: path, error: error, pathReason: reason)
         }
         guard let refusal = HubRefusal(response) else { return response }
         AppLog.error(
             LogTag.auth("cliproxy"),
             "\(host) \(path) -> HTTP \(response.statusCode) (\(refusal)), hub \(response.header("X-CPA-VERSION") ?? "version unknown")"
         )
+        if refusal == .loginMissing { await loginMissing(hubID) }
         throw refusal.error(host: host, upstream: upstream)
+    }
+
+    /// A hub request that got no answer. URLSession reports a hub that macOS Local Network privacy keeps
+    /// this Mac from as no internet connection, so only the network path's reason tells the two apart.
+    static func unreachable(host: String, path: String, error: Error, pathReason: nw_path_unsatisfied_reason_t) -> ProviderError {
+        if pathReason == nw_path_unsatisfied_reason_local_network_denied {
+            AppLog.warn(LogTag.auth("cliproxy"), "\(host) \(path) unreachable: macOS denied OpenUsage Local Network access")
+            return .unreachable(
+                "macOS is keeping OpenUsage from the CLIProxyAPI hub at \(host). Allow OpenUsage under System Settings → Privacy & Security → Local Network.",
+                offline: true
+            )
+        }
+        AppLog.warn(LogTag.auth("cliproxy"), "\(host) \(path) unreachable: \(error.logDescription)")
+        return .unreachable("Can’t reach the CLIProxyAPI hub at \(host).", offline: (error as? URLError)?.meansOffline == true)
+    }
+}
+
+extension URLError {
+    /// Why macOS gave the request no network path, from the path URLSession attaches under the undocumented
+    /// `_NSURLErrorNWPathKey`, on this error or the CFNetwork error under it.
+    var networkPathUnsatisfiedReason: nw_path_unsatisfied_reason_t {
+        var error: NSError? = self as NSError
+        while let current = error {
+            if let path = current.userInfo["_NSURLErrorNWPathKey"] as? nw_path_t { return nw_path_get_unsatisfied_reason(path) }
+            error = current.userInfo[NSUnderlyingErrorKey] as? NSError
+        }
+        return nw_path_unsatisfied_reason_not_available
     }
 }
 
@@ -121,7 +152,7 @@ enum HubRefusal: Equatable {
     case failed(Int)
 
     init?(_ response: HTTPResponse) {
-        guard !(200..<300).contains(response.statusCode) else { return nil }
+        guard !response.isSuccess else { return nil }
         let message = (ProviderParse.jsonObject(response.body)?["error"] as? String ?? "").lowercased()
         switch response.statusCode {
         case 401: self = .keyRejected
@@ -138,24 +169,29 @@ enum HubRefusal: Equatable {
     /// A refusal that a repeat would turn into another strike toward the hub's IP ban.
     var closesGate: Bool { self == .keyRejected || self == .banned }
 
+    /// Each message is returned on its own: some compilers list only the first literal of a switch expression.
     func error(host: String, upstream: String?) -> ProviderError {
         switch self {
         case .keyRejected:
-            .unavailable("The CLIProxyAPI hub at \(host) rejected the management key. Replace it in Accounts.")
+            return .unavailable("The CLIProxyAPI hub at \(host) rejected the management key. Replace it in Accounts.")
         case .banned:
-            .unavailable("The CLIProxyAPI hub at \(host) blocked this Mac after too many wrong keys. Wait 30 minutes, then replace the management key in Accounts.")
+            return .unavailable("The CLIProxyAPI hub at \(host) blocked this Mac after too many wrong keys. Wait 30 minutes, then replace the management key in Accounts.")
         case .remoteManagementOff:
-            .unavailable("The CLIProxyAPI hub at \(host) only allows management from its own machine. Turn on allow-remote in its config.")
+            return .unavailable("The CLIProxyAPI hub at \(host) only allows management from its own machine. Turn on allow-remote in its config.")
         case .managementOff:
-            .unavailable("The CLIProxyAPI hub at \(host) has its management API turned off. Set a management key in its config.")
+            return .unavailable("The CLIProxyAPI hub at \(host) has its management API turned off. Set a management key in its config.")
         case .loginMissing:
-            .unavailable("This login is no longer on the CLIProxyAPI hub at \(host).")
+            return .unavailable("This login is no longer on the CLIProxyAPI hub at \(host).")
         case .noToken:
-            .unavailable("The CLIProxyAPI hub at \(host) has no working sign-in for this login. Sign it in again on the hub.")
+            return .unavailable("The CLIProxyAPI hub at \(host) has no working sign-in for this login. Sign it in again on the hub.")
         case .upstreamUnreachable:
-            .unreachable("The CLIProxyAPI hub at \(host) couldn’t reach \(upstream ?? "the provider").")
+            if let upstream {
+                return .unreachable("The CLIProxyAPI hub at \(host) couldn’t reach \(upstream).")
+            } else {
+                return .unreachable("The CLIProxyAPI hub at \(host) couldn’t reach the provider.")
+            }
         case .failed(let status):
-            .unavailable("The CLIProxyAPI hub at \(host) answered with an error (HTTP \(status)).")
+            return .unavailable("The CLIProxyAPI hub at \(host) answered with an error (HTTP \(status)).")
         }
     }
 }
@@ -206,13 +242,6 @@ actor CLIProxyHubGate {
         let next = queue.removeFirst()
         waiters[hub] = queue
         next.resume()
-    }
-}
-
-/// The HTTP client of an account mirrored from a hub while hubs are off: it reads no key and sends nothing.
-struct HubOff: HTTPClient {
-    func send(_ request: HTTPRequest) async throws -> HTTPResponse {
-        throw ProviderError.unavailable(CLIProxyHub.offMessage)
     }
 }
 

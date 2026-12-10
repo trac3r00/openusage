@@ -1,25 +1,27 @@
 # Accounts
 
-The Accounts screen lists your accounts. Open it from the panel's **⋯** menu or press Return
+The Accounts screen lists your accounts. Open it from the panel's gear menu or press Return
 on the dashboard.
 
 ## Add an account
 
 1. Click **Add New Account**.
-2. Pick a provider. Copilot first asks for **Sign In with GitHub** (your own seat) or
-   **Organization Billing** (an organization's credits and spend). **Sign In with GitHub** then asks
-   for a domain: leave it blank for github.com, or enter your company's GHE.com address.
+2. Pick a provider.
+   - **OpenCode** offers **Sign In with OpenCode** (Console device code) or **Use an API Key** (Go key).
+   - **Copilot** offers **Sign In with GitHub** (your own seat) or **Organization Billing** (an
+     organization's credits and spend). For GitHub, leave the domain blank for github.com or enter
+     your company's GHE.com address.
 3. Finish the sign-in:
 
-| Sign-in | Providers | What to do |
-|---|---|---|
-| Browser | Claude, ChatGPT, Cursor, Antigravity, Mistral | Sign in in the browser that opens. If it shows a code, paste it and click **Continue**. |
-| Browser and token | Devin | Sign in to Windsurf, paste the token it shows (valid for 5 minutes) or a Windsurf API key, and click **Continue**. |
-| Device code | Copilot, Grok, Muse Code | Copy the code, click **Open Browser**, and enter it if the page doesn't fill it in. |
-| API key | Ollama, OpenCode, OpenRouter, Anthropic API, Mistral, Z.ai | Create a key on the linked page, paste it, and click **Add Account**. |
-| Organization billing | Copilot | Enter the organization and a token from an owner or billing manager, and click **Add Account**. |
+| Sign-in | What to do |
+|---|---|
+| Browser | Sign in in the browser that opens. If it shows a code, paste it and click **Continue**. |
+| [Antigravity](providers.md#antigravity) CLI | Install `agy` 1.5.22 or later, sign in with Google, and paste the code into OpenUsage. |
+| Device code | Copy the code, click **Open Browser**, and enter it if the page doesn't fill it in. |
+| API key | Create a key on the linked page, paste it, and click **Add Account**. |
+| Organization billing | Enter the organization and a token from an owner or billing manager, and click **Add Account**. |
 
-If a sign-in fails, click **Try Again**.
+[Providers](providers.md) lists each provider's sign-in. If a sign-in fails, click **Try Again**.
 
 To add the logins of a CLIProxyAPI server, click **CLIProxyAPI** at the bottom of the list. See
 [CLIProxyAPI hubs](cliproxyapi.md).
@@ -27,8 +29,10 @@ To add the logins of a CLIProxyAPI server, click **CLIProxyAPI** at the bottom o
 - You can add several accounts per provider. A new account goes to the bottom of its provider's
   accounts.
 - An account takes the email or name the provider reports. API-key accounts other than Ollama
-  are named after the provider, such as "OpenRouter Account".
-- A sign-in or key you already use isn't added twice.
+  are named after the provider, such as "OpenRouter Account". If the Antigravity CLI omits the
+  email, the name starts as "Antigravity Account".
+- A sign-in or key you already use isn't added twice. For Antigravity, OpenUsage can check for a
+  duplicate only when the CLI identifies the account.
 - A Claude account or Devin email in two organizations counts as two accounts, and so does a GitHub
   user on github.com and on a GHE.com domain.
 
@@ -37,10 +41,10 @@ To add the logins of a CLIProxyAPI server, click **CLIProxyAPI** at the bottom o
 Click the name on the account's page, double-click it on the dashboard, or choose **Rename** from
 its right-click menu. Return saves and Esc cancels.
 
-## Hide, pin, and order metrics
+## Hide and order metrics
 
-An account's page has a switch, a pin, and a drag handle for each metric. See
-[Hiding, pinning, and ordering metrics](dashboard.md#hiding-pinning-and-ordering-metrics).
+Use the switches and drag handles on an account’s page to hide or reorder metrics. To choose
+which ones appear in the [menu bar](menu-bar.md), click **Customize** in **All Usage**.
 
 ## Replace an API key
 
@@ -56,13 +60,15 @@ account from a CLIProxyAPI hub, remove the login on the hub or remove the whole 
 ## Where things are stored
 
 Account names and the dashboard layout live in the app's preferences. Tokens and keys live in the
-app's own Keychain services. OpenUsage never reads other tools' credentials, files, Keychain items,
-databases, or environment variables.
+app's own Keychain services, except for Antigravity. Its CLI manages each sign-in in a private
+profile. OpenUsage never imports credentials from your other tools.
 
 ## Sign in again
 
-An account signed in through the browser can sign in again at any time, without removing it: use
-**Sign In Again…** on the account's page or in the account's right-click menu on the dashboard. The
-account keeps its name, place, and settings. When a sign-in expires, the account shows a person icon
-with an exclamation mark on the dashboard and in Accounts; click it on the dashboard to sign in again. A Copilot account on GHE.com signs in again at its own domain. In Priority, **Fix** on an account under **Needs Attention** opens
-that page.
+If you added Antigravity directly in an older version, use **Sign In Again…** to connect it through
+`agy`. Your name, order, and settings stay in place. Signing in again or removing the account deletes
+its old Keychain item. To use an Antigravity login from a hub, add it directly in Accounts.
+
+When a sign-in expires, click **Sign In Again…** on the account's page. The account keeps its
+name, place, and settings. A Copilot account on GHE.com signs in again at its own domain. In
+Priority, **Fix** on an account under **Needs Attention** opens that page.

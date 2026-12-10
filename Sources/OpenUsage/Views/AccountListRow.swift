@@ -8,18 +8,37 @@ struct AccountListRow<Grip: View>: View {
     var needsSignIn = false
 
     var body: some View {
+        AccountsPageRow(icon: provider.icon, openLabel: "Open \(provider.fullName)", needsSignIn: needsSignIn, onOpen: onOpen) {
+            grip
+        } title: {
+            Text(provider.displayName)
+                .foregroundStyle(.primary)
+                .layoutPriority(1)
+            if let accountLabel = provider.labelBesideName {
+                Text(accountLabel)
+                    .foregroundStyle(.secondary)
+                    .concealingAccountName(of: provider)
+            }
+        }
+    }
+}
+
+/// A row in Accounts that opens a page: an optional grip, a mark, the title, and a chevron.
+struct AccountsPageRow<Grip: View, Title: View>: View {
+    let icon: String
+    let openLabel: LocalizedStringKey
+    var needsSignIn = false
+    let onOpen: () -> Void
+    @ViewBuilder var grip: Grip
+    @ViewBuilder var title: Title
+
+    var body: some View {
         HStack(spacing: 10) {
             grip
 
             HStack(spacing: 8) {
-                ProviderIcon(id: provider.icon, side: 18)
-                Text(provider.displayName)
-                    .foregroundStyle(.primary)
-                    .layoutPriority(1)
-                if let accountLabel = provider.labelBesideName {
-                    Text(accountLabel)
-                        .foregroundStyle(.secondary)
-                }
+                ProviderIcon(id: icon, side: 18)
+                title
                 Spacer(minLength: 0)
                 if needsSignIn {
                     Image(systemName: AccountStatus.signInExpiredSymbol)
@@ -41,7 +60,7 @@ struct AccountListRow<Grip: View>: View {
                     .contentShape(Rectangle())
             }
             .buttonStyle(.plain)
-            .accessibilityLabel("Open \(provider.fullName)")
+            .accessibilityLabel(openLabel)
         }
         .padding(.horizontal, 12)
         .padding(.vertical, PanelMetrics.controlRowPadding)
