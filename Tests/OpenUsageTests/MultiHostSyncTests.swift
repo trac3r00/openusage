@@ -103,4 +103,51 @@ final class MultiHostSyncTests: XCTestCase {
         XCTAssertTrue(result.statuses[0].isOnline)
         XCTAssertFalse(result.statuses[1].isOnline)
     }
+
+    func testMergeProvidersUpdatesStaleLocalAndMirrorsRemoteOnlyAccounts() {
+        let staleLocal = ProviderSnapshot(
+            providerID: "claude@local",
+            displayName: "Claude · user@example.com",
+            lines: [.percent("Weekly", 90)],
+            refreshedAt: Self.now.addingTimeInterval(-3600)
+        )
+        let freshRemote = ProviderSnapshot(
+            providerID: "claude@remote",
+            displayName: "Claude · user@example.com",
+            lines: [.percent("Weekly", 40)],
+            refreshedAt: Self.now
+        )
+        let remoteOnlySnap = ProviderSnapshot(
+            providerID: "anthropic-api@remote",
+            displayName: "Anthropic API · org",
+            lines: [],
+            refreshedAt: Self.now
+        )
+        let peerPayload = HostSpendPayload(
+            hostID: "bob-mini-id",
+            hostName: "bob-mini",
+            generatedAt: Self.now,
+            scans: [:],
+            accounts: [
+                HostSyncedAccount(cardID: "claude@remote", kind: .claude, label: "user@example.com"),
+                HostSyncedAccount(cardID: "anthropic-api@remote", kind: .anthropicAPI, label: "org")
+            ],
+            snapshots: [freshRemote, remoteOnlySnap]
+        )
+
+        let merged = MultiHostSyncMerger.mergeProviders(
+            localHostID: "cms-mbp-id",
+            localAccounts: [HostSyncedAccount(cardID: "claude@local", kind: .claude, label: "user@example.com")],
+            localSnapshots: ["claude@local": staleLocal],
+            peerPayloads: [peerPayload]
+        )
+
+        XCTAssertEqual(merged.fresherLocalSnapshots["claude@local"]?.refreshedAt, Self.now)
+        XCTAssertEqual(merged.remoteOnlyAccounts.count, 1)
+        XCTAssertEqual(merged.remoteOnlyAccounts.first?.account.kind, .anthropicAPI)
+        XCTAssertEqual(merged.remoteOnlyAccounts.first?.hostName, "bob-mini")
+        XCTAssertEqual(PiProviderMapping.cardID(forPiProvider: "cpa", model: "claude-opus-5-5"), "claude")
+        XCTAssertEqual(PiProviderMapping.cardID(forPiProvider: "cpa", model: "gpt-6-astra"), "codex")
+        XCTAssertEqual(PiProviderMapping.cardID(forPiProvider: "cpa", model: "gemini-4-argon"), "antigravity")
+    }
 }

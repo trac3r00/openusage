@@ -36,15 +36,22 @@ struct TotalSpendSection: View {
     }
 
     private func totals(now: Date) -> [TotalSpendPeriod: TotalSpend] {
-        let order = Dictionary(layout.registry.providers.enumerated().map { ($1.id, $0) }, uniquingKeysWith: { first, _ in first })
-        let accounts = container.accounts.accounts
-            .sorted { (order[$0.cardID] ?? .max) < (order[$1.cardID] ?? .max) }
-            .map { TotalSpendAccount(id: $0.cardID, kind: $0.kind, label: $0.label, snapshot: dataStore.snapshots[$0.cardID]) }
+        let accounts = layout.registry.providers.map { provider in
+            TotalSpendAccount(
+                id: provider.id,
+                kind: provider.kind,
+                label: provider.accountLabel ?? "",
+                snapshot: dataStore.snapshots[provider.id]
+            )
+        }
         let scans = container.localSpend.scans
         let pricing = container.localSpend.pricing
         let sliceLabel = container.localSpend.syncedHostNames.isEmpty ? "This Mac" : "All Macs"
         return Dictionary(uniqueKeysWithValues: TotalSpendPeriod.allCases.map {
-            ($0, TotalSpendAggregator.total(for: $0, accounts: accounts, localScans: scans, now: now, pricing: pricing, localSliceLabel: sliceLabel))
+            ($0, TotalSpendAggregator.total(
+                for: $0, accounts: accounts, localScans: scans, now: now, pricing: pricing,
+                localSliceLabel: sliceLabel, includeUnlinkedLocalScans: true
+            ))
         })
     }
 

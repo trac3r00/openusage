@@ -8,21 +8,25 @@ import Observation
 final class LocalSpendStore {
     private(set) var scans: [ProviderKind: LogUsageScan] = [:]
     private(set) var localScans: [ProviderKind: LogUsageScan] = [:]
+    private(set) var peerPayloads: [HostSpendPayload] = []
     private(set) var peerStatuses: [MultiHostPeerStatus] = []
     private(set) var syncedHostNames: [String] = []
     private(set) var listeningPort: UInt16?
     private(set) var pricing: ModelPricing = .empty
     private(set) var lastScannedDayKey: String?
 
+    @ObservationIgnored var onPeersUpdated: (([HostSpendPayload]) -> Void)?
     @ObservationIgnored private var scanTask: Task<Void, Never>?
     @ObservationIgnored private var peerSyncTask: Task<Void, Never>?
     @ObservationIgnored private var pendingKinds: Set<ProviderKind>?
-    @ObservationIgnored private var peerPayloads: [HostSpendPayload] = []
+    @ObservationIgnored private var localAccountsProvider: () -> [HostSyncedAccount] = { [] }
+    @ObservationIgnored private var localSnapshotsProvider: () -> [ProviderSnapshot] = { [] }
+    @ObservationIgnored private var didScheduleLaunchRetry = false
     @ObservationIgnored private let scanner = LocalSpendScanner()
     @ObservationIgnored private let defaults: UserDefaults
     @ObservationIgnored private let readsLocalLogs: Bool
-    @ObservationIgnored private let hostID: String
-    @ObservationIgnored private let hostName: String
+    @ObservationIgnored let hostID: String
+    @ObservationIgnored let hostName: String
     @ObservationIgnored private var syncServer: MultiHostSyncServer?
     @ObservationIgnored private let syncClient: MultiHostSyncClient
 
@@ -41,6 +45,19 @@ final class LocalSpendStore {
         }
     }
 
+    func bindHostData(
+        accounts: @escaping () -> [HostSyncedAccount],
+        snapshots: @escaping () -> [ProviderSnapshot]
+    ) {
+        localAccountsProvider = accounts
+        localSnapshotsProvider = snapshots
+        publishCurrentHostPayload()
+    }
+
+    func publishCurrentHostPayload(at now: Date = Date()) {
+        syncServer?.updatePayload(currentHostPayload(at: now))
+    }
+
     func reconfigureSync() {
         configureSyncServer()
         syncPeersNow()
@@ -54,6 +71,7 @@ final class LocalSpendStore {
             peerPayloads = []
             peerStatuses = []
             rebuildCombinedScans()
+            onPeersUpdated?([])
             return
         }
         let port = MultiHostSyncSettings.port(in: defaults)
@@ -67,6 +85,9 @@ final class LocalSpendStore {
         server.startAsync(port: port) { [weak self] boundPort in
             Task { @MainActor [weak self] in
                 self?.listeningPort = boundPort
+                if let boundPort {
+                    AppLog.info(.refresh, "multi-host sync server listening on :\(boundPort)")
+                }
             }
         }
     }
@@ -76,6 +97,7 @@ final class LocalSpendStore {
             peerPayloads = []
             peerStatuses = []
             rebuildCombinedScans()
+            onPeersUpdated?([])
             return
         }
         let endpoints = MultiHostSyncSettings.peers(in: defaults)
@@ -83,6 +105,7 @@ final class LocalSpendStore {
             peerPayloads = []
             peerStatuses = []
             rebuildCombinedScans()
+            onPeersUpdated?([])
             return
         }
         peerSyncTask?.cancel()
@@ -93,7 +116,22 @@ final class LocalSpendStore {
             guard let self, !Task.isCancelled else { return }
             self.peerPayloads = result.payloads
             self.peerStatuses = result.statuses
+            for status in result.statuses {
+                if status.isOnline {
+                    AppLog.info(.refresh, "multi-host sync ok: \(status.hostName ?? status.endpoint) (\(status.endpoint))")
+                } else if let error = status.error {
+                    AppLog.warn(.refresh, "multi-host sync failed for \(status.endpoint): \(error)")
+                }
+            }
             self.rebuildCombinedScans()
+            self.onPeersUpdated?(result.payloads)
+            if !self.didScheduleLaunchRetry && result.statuses.contains(where: { !$0.isOnline }) {
+                self.didScheduleLaunchRetry = true
+                Task { [weak self] in
+                    try? await Task.sleep(for: .seconds(6))
+                    await MainActor.run { self?.syncPeersNow() }
+                }
+            }
         }
     }
 
@@ -108,14 +146,14 @@ final class LocalSpendStore {
             pendingKinds = accountKinds
             return
         }
-        let kinds = accountKinds.intersection(TotalSpendAggregator.localLogKinds)
-        guard readsLocalLogs, TotalSpendSetting.isEnabled(in: defaults), !kinds.isEmpty else {
+        guard readsLocalLogs, TotalSpendSetting.isEnabled(in: defaults) else {
             if !localScans.isEmpty || !scans.isEmpty {
                 localScans = [:]
                 scans = [:]
             }
             return
         }
+        let kinds = TotalSpendAggregator.localLogKinds
         let scanner = scanner
         let startedAt = Date()
         syncPeersNow()
@@ -132,7 +170,7 @@ final class LocalSpendStore {
             self.pricing = pricing
             self.localScans = result
             self.lastScannedDayKey = DailyUsageAccumulator.dayKey(from: startedAt)
-            self.syncServer?.updatePayload(self.currentHostPayload(at: startedAt))
+            self.publishCurrentHostPayload(at: startedAt)
             self.rebuildCombinedScans()
             if let pending = self.pendingKinds {
                 self.pendingKinds = nil
@@ -142,7 +180,14 @@ final class LocalSpendStore {
     }
 
     private func currentHostPayload(at now: Date) -> HostSpendPayload {
-        HostSpendPayload(hostID: hostID, hostName: hostName, generatedAt: now, providerScans: localScans)
+        HostSpendPayload(
+            hostID: hostID,
+            hostName: hostName,
+            generatedAt: now,
+            providerScans: localScans,
+            accounts: localAccountsProvider(),
+            snapshots: localSnapshotsProvider()
+        )
     }
 
     private func rebuildCombinedScans() {

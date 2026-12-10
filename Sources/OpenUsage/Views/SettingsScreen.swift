@@ -153,6 +153,21 @@ struct SettingsScreen: View {
                         .font(.caption)
                         .foregroundStyle(.secondary)
                 }
+                ForEach(container.localSpend.peerStatuses) { status in
+                    HStack(spacing: 6) {
+                        Circle()
+                            .fill(status.isOnline ? Color.green : Color.orange)
+                            .frame(width: 6, height: 6)
+                        Text(status.hostName ?? status.endpoint)
+                            .font(.caption)
+                        Spacer(minLength: 4)
+                        Text(status.isOnline ? "Online" : (status.error ?? "Offline"))
+                            .font(.caption2)
+                            .foregroundStyle(.secondary)
+                            .lineLimit(1)
+                            .truncationMode(.tail)
+                    }
+                }
             }
         }
     }

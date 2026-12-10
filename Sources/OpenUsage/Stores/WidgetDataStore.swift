@@ -267,6 +267,13 @@ final class WidgetDataStore {
 
     /// Installs a validated key's runtime and snapshot together. Reads started by the previous
     /// runtime can finish later, but the runtime identity check discards their results.
+    func applyRemoteSnapshot(_ snapshot: ProviderSnapshot, for providerID: String) {
+        if let existing = snapshots[providerID], existing.refreshedAt >= snapshot.refreshedAt {
+            return
+        }
+        store(snapshot, for: providerID)
+    }
+
     func replaceProvider(_ provider: ProviderRuntime, snapshot: ProviderSnapshot) {
         let id = provider.provider.id
         inFlight.removeValue(forKey: id)?.cancel()

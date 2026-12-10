@@ -18,7 +18,29 @@ enum PiProviderMapping {
         "mistral": "mistral"
     ]
 
-    static func cardID(forPiProvider provider: String) -> String? {
-        providerToCard[provider]
+    static func cardID(forPiProvider provider: String, model: String? = nil) -> String? {
+        if let direct = providerToCard[provider] { return direct }
+        let normalized = provider.trimmingCharacters(in: .whitespacesAndNewlines).lowercased()
+        if let direct = providerToCard[normalized] { return direct }
+        if normalized == "cpa" || normalized == "cliproxy" || normalized == "cliproxyapi" {
+            let lowerModel = (model ?? "").trimmingCharacters(in: .whitespacesAndNewlines).lowercased()
+            if lowerModel.contains("claude") || lowerModel.contains("opus") || lowerModel.contains("sonnet") || lowerModel.contains("haiku") || lowerModel.contains("fable") {
+                return "claude"
+            }
+            if lowerModel.contains("gpt") || lowerModel.contains("codex") || lowerModel.hasPrefix("o1") || lowerModel.hasPrefix("o3") || lowerModel.hasPrefix("o4") {
+                return "codex"
+            }
+            if lowerModel.contains("gemini") || lowerModel.contains("argon") {
+                return "antigravity"
+            }
+            if lowerModel.contains("grok") {
+                return "grok"
+            }
+            if lowerModel.contains("mistral") || lowerModel.contains("devstral") {
+                return "mistral"
+            }
+            return "claude"
+        }
+        return nil
     }
 }

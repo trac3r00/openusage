@@ -69,6 +69,20 @@ final class AppContainer {
         )
         self.telemetry = telemetry
         accounts.didChange = { [weak self] in self?.syncAccounts() }
+        localSpend.bindHostData(
+            accounts: { [weak self] in
+                guard let self else { return [] }
+                return self.accounts.accounts.map { HostSyncedAccount(cardID: $0.cardID, kind: $0.kind, label: $0.label) }
+            },
+            snapshots: { [weak self] in
+                guard let self else { return [] }
+                let localIDs = Set(self.accounts.accounts.map(\.cardID))
+                return localIDs.compactMap { self.dataStore.snapshots[$0] }
+            }
+        )
+        localSpend.onPeersUpdated = { [weak self] payloads in
+            self?.applySyncedPeers(payloads)
+        }
     }
 
     deinit {
@@ -163,6 +177,7 @@ final class AppContainer {
         localSpend.refresh(accountKinds: Set(accounts.accounts.map(\.kind)))
         await hubs.syncDue(maxAge: 0)
         await dataStore.refreshAll(force: true)
+        localSpend.publishCurrentHostPayload()
     }
 
     func startRefreshing() {
@@ -172,6 +187,7 @@ final class AppContainer {
                 localSpend.refresh(accountKinds: Set(accounts.accounts.map(\.kind)))
                 await hubs.syncDue()
                 await dataStore.refreshAll()
+                localSpend.publishCurrentHostPayload()
                 await quotaNotifications.evaluate(
                     layout.visibleDescriptors,
                     data: dataStore.data(for:),
@@ -190,16 +206,50 @@ final class AppContainer {
     }
 
     private func syncAccounts() {
+        rebuildProviders(peerPayloads: localSpend.peerPayloads)
+        localSpend.refresh(accountKinds: Set(accounts.accounts.map(\.kind)))
+    }
+
+    private func applySyncedPeers(_ payloads: [HostSpendPayload]) {
+        rebuildProviders(peerPayloads: payloads)
+    }
+
+    private func rebuildProviders(peerPayloads: [HostSpendPayload]) {
         let previous = dataStore.providersByID
-        let providers = makeRuntimes(accounts.accounts, Array(previous.values))
+        let localRuntimes = makeRuntimes(accounts.accounts, Array(previous.values))
+        let localAccounts = accounts.accounts.map { HostSyncedAccount(cardID: $0.cardID, kind: $0.kind, label: $0.label) }
+        let merged = MultiHostSyncMerger.mergeProviders(
+            localHostID: localSpend.hostID,
+            localAccounts: localAccounts,
+            localSnapshots: dataStore.snapshots,
+            peerPayloads: peerPayloads
+        )
+
+        var remoteRuntimes: [RemotePeerProviderRuntime] = []
+        for synced in merged.remoteOnlyAccounts {
+            if let existing = previous[synced.syncedCardID] as? RemotePeerProviderRuntime {
+                existing.update(snapshot: synced.snapshot)
+                remoteRuntimes.append(existing)
+            } else {
+                remoteRuntimes.append(RemotePeerProviderRuntime(synced: synced))
+            }
+        }
+
+        let providers: [ProviderRuntime] = localRuntimes + remoteRuntimes
         let registry = WidgetRegistry.from(providers)
         layout.apply(registry: registry)
         if let id = popover.customizeProviderID, registry.provider(id: id) == nil {
             popover.customizeProviderID = nil
         }
         dataStore.apply(providers: providers, registry: registry)
-        localSpend.refresh(accountKinds: Set(accounts.accounts.map(\.kind)))
-        for runtime in providers where previous[runtime.provider.id] !== runtime {
+        for (localID, snapshot) in merged.fresherLocalSnapshots {
+            dataStore.applyRemoteSnapshot(snapshot, for: localID)
+        }
+        for synced in merged.remoteOnlyAccounts {
+            dataStore.applyRemoteSnapshot(synced.snapshot, for: synced.syncedCardID)
+        }
+        localSpend.publishCurrentHostPayload()
+        for runtime in localRuntimes where previous[runtime.provider.id] !== runtime {
             Task { await dataStore.refresh(providerID: runtime.provider.id, force: true) }
         }
     }

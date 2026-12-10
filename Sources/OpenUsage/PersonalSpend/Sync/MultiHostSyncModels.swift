@@ -1,5 +1,15 @@
 import Foundation
 
+struct HostSyncedAccount: Codable, Hashable, Sendable {
+    var cardID: String
+    var kind: ProviderKind
+    var label: String
+
+    var matchKey: String {
+        "\(kind.rawValue)|\(label.trimmingCharacters(in: .whitespacesAndNewlines).lowercased())"
+    }
+}
+
 struct HostSpendPayload: Codable, Equatable, Sendable {
     static let currentSchemaVersion = 1
 
@@ -8,27 +18,47 @@ struct HostSpendPayload: Codable, Equatable, Sendable {
     var hostName: String
     var generatedAt: Date
     var scans: [String: LogUsageScan]
+    var accounts: [HostSyncedAccount]?
+    var snapshots: [ProviderSnapshot]?
 
     init(
         schemaVersion: Int = Self.currentSchemaVersion,
         hostID: String,
         hostName: String,
         generatedAt: Date,
-        scans: [String: LogUsageScan]
+        scans: [String: LogUsageScan],
+        accounts: [HostSyncedAccount]? = nil,
+        snapshots: [ProviderSnapshot]? = nil
     ) {
         self.schemaVersion = schemaVersion
         self.hostID = hostID
         self.hostName = hostName
         self.generatedAt = generatedAt
         self.scans = scans
+        self.accounts = accounts
+        self.snapshots = snapshots
     }
 
-    init(hostID: String, hostName: String, generatedAt: Date, providerScans: [ProviderKind: LogUsageScan]) {
+    init(
+        hostID: String,
+        hostName: String,
+        generatedAt: Date,
+        providerScans: [ProviderKind: LogUsageScan],
+        accounts: [HostSyncedAccount]? = nil,
+        snapshots: [ProviderSnapshot]? = nil
+    ) {
         var encoded: [String: LogUsageScan] = [:]
         for (kind, scan) in providerScans where TotalSpendAggregator.localLogKinds.contains(kind) {
             encoded[kind.rawValue] = scan
         }
-        self.init(hostID: hostID, hostName: hostName, generatedAt: generatedAt, scans: encoded)
+        self.init(
+            hostID: hostID,
+            hostName: hostName,
+            generatedAt: generatedAt,
+            scans: encoded,
+            accounts: accounts,
+            snapshots: snapshots
+        )
     }
 }
 

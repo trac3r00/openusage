@@ -32,13 +32,19 @@ enum TotalSpendAggregator {
         now: Date,
         calendar: Calendar = .current,
         pricing: ModelPricing = .empty,
-        localSliceLabel: String = "This Mac"
+        localSliceLabel: String = "This Mac",
+        includeUnlinkedLocalScans: Bool = false
     ) -> TotalSpend {
         var kinds: [ProviderKind] = []
         var accountsByKind: [ProviderKind: [TotalSpendAccount]] = [:]
         for account in accounts {
             if accountsByKind[account.kind] == nil { kinds.append(account.kind) }
             accountsByKind[account.kind, default: []].append(account)
+        }
+        if includeUnlinkedLocalScans {
+            for kind in ProviderKind.allCases where localLogKinds.contains(kind) && localScans[kind] != nil && accountsByKind[kind] == nil {
+                kinds.append(kind)
+            }
         }
         let todayKey = DailyUsageAccumulator.dayKey(from: now, calendar: calendar)
         var cachedPeriodDayKeys: Set<String>?

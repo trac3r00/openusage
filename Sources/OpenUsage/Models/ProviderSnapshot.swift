@@ -1,7 +1,7 @@
 import Foundation
 
 struct ProviderSnapshot: Hashable, Sendable, Codable {
-    let providerID: String
+    var providerID: String
     let displayName: String
     var antigravityProfileID: UUID?
     var plan: String?

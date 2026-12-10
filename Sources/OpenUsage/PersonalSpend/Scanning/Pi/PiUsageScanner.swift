@@ -11,7 +11,7 @@ actor PiUsageScanner {
 
     private static let sharedScanner = IncrementalJSONLScanner<Entry>(
         logTag: LogTag.plugin("pi"),
-        persistence: JSONLScanCachePersistence(namespace: "pi", schemaVersion: 3)
+        persistence: JSONLScanCachePersistence(namespace: "pi", schemaVersion: 4)
     )
 
     static func flushPersistentCacheWrites() async {
@@ -105,7 +105,7 @@ actor PiUsageScanner {
               let message = object["message"] as? [String: Any],
               message["role"] as? String == "assistant",
               let providerID = message["provider"] as? String,
-              let cardID = PiProviderMapping.cardID(forPiProvider: providerID),
+              let cardID = PiProviderMapping.cardID(forPiProvider: providerID, model: message["model"] as? String),
               let usage = message["usage"] as? [String: Any]
         else { return nil }
 
