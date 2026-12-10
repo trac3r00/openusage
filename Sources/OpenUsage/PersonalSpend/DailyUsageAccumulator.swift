@@ -17,12 +17,133 @@ struct DailyUsageAccumulator {
     private var modelsByDay: [String: [String: ModelAccumulator]] = [:]
     private var fallbackPricingModelsByDay: [String: Set<String>] = [:]
 
+    private final class DayKeyFastCache: @unchecked Sendable {
+        static let shared = DayKeyFastCache()
+        private let lock = NSLock()
+        private var cachedTZ: TimeZone?
+        private var tzOffset: Int64 = 0
+        private var tzValidFrom: TimeInterval = .infinity
+        private var tzValidUntil: TimeInterval = -.infinity
+        private var dayStrings: [Int64: String] = [:]
+
+        func dayIndex(for date: Date, timeZone: TimeZone) -> Int64 {
+            let epoch = date.timeIntervalSince1970
+            lock.lock()
+            if cachedTZ == timeZone && epoch >= tzValidFrom && epoch < tzValidUntil {
+                let offset = tzOffset
+                lock.unlock()
+                let localSeconds = Int64(floor(epoch)) + offset
+                return localSeconds >= 0 ? localSeconds / 86_400 : (localSeconds - 86_399) / 86_400
+            }
+            lock.unlock()
+
+            let resolvedOffset = Int64(timeZone.secondsFromGMT(for: date))
+            let nextTransition = timeZone.nextDaylightSavingTimeTransition(after: date)?.timeIntervalSince1970 ?? .infinity
+            let windowStart = epoch - 86_400 * 35
+            let prevTransition = timeZone.nextDaylightSavingTimeTransition(after: Date(timeIntervalSince1970: windowStart))?.timeIntervalSince1970
+            let safeStart: TimeInterval = if let prevTransition, prevTransition <= epoch { prevTransition } else { windowStart }
+
+            lock.lock()
+            cachedTZ = timeZone
+            tzOffset = resolvedOffset
+            tzValidFrom = safeStart
+            tzValidUntil = nextTransition
+            lock.unlock()
+
+            let localSeconds = Int64(floor(epoch)) + resolvedOffset
+            return localSeconds >= 0 ? localSeconds / 86_400 : (localSeconds - 86_399) / 86_400
+        }
+
+        func key(forDayIndex dayIndex: Int64) -> String? {
+            lock.lock()
+            if let cached = dayStrings[dayIndex] {
+                lock.unlock()
+                return cached
+            }
+            lock.unlock()
+            guard let formatted = formatDayIndex(dayIndex) else { return nil }
+            lock.lock()
+            if dayStrings.count > 4096 { dayStrings.removeAll(keepingCapacity: true) }
+            dayStrings[dayIndex] = formatted
+            lock.unlock()
+            return formatted
+        }
+
+        func key(for date: Date, timeZone: TimeZone) -> String? {
+            let epoch = date.timeIntervalSince1970
+            lock.lock()
+            if cachedTZ == timeZone && epoch >= tzValidFrom && epoch < tzValidUntil {
+                let localSeconds = Int64(floor(epoch)) + tzOffset
+                let dayIndex = localSeconds >= 0 ? localSeconds / 86_400 : (localSeconds - 86_399) / 86_400
+                if let cached = dayStrings[dayIndex] {
+                    lock.unlock()
+                    return cached
+                }
+                let formatted = formatDayIndex(dayIndex)
+                if let formatted {
+                    if dayStrings.count > 4096 { dayStrings.removeAll(keepingCapacity: true) }
+                    dayStrings[dayIndex] = formatted
+                }
+                lock.unlock()
+                return formatted
+            }
+            lock.unlock()
+            return key(forDayIndex: dayIndex(for: date, timeZone: timeZone))
+        }
+
+        private func formatDayIndex(_ dayIndex: Int64) -> String? {
+            let z = dayIndex + 719_468
+            let era = (z >= 0 ? z : z - 146_096) / 146_097
+            let doe = z - era * 146_097
+            let yoe = (doe - doe / 1460 + doe / 36_524 - doe / 146_096) / 365
+            let yBase = yoe + era * 400
+            let doy = doe - (365 * yoe + yoe / 4 - yoe / 100)
+            let mp = (5 * doy + 2) / 153
+            let d = Int(doy - (153 * mp + 2) / 5 + 1)
+            let m = Int(mp < 10 ? mp + 3 : mp - 9)
+            let y = Int(yBase + (m <= 2 ? 1 : 0))
+            guard y >= 0 && y <= 9999 else { return nil }
+            let bytes: [UInt8] = [
+                UInt8(48 + (y / 1000) % 10),
+                UInt8(48 + (y / 100) % 10),
+                UInt8(48 + (y / 10) % 10),
+                UInt8(48 + y % 10),
+                45,
+                UInt8(48 + m / 10),
+                UInt8(48 + m % 10),
+                45,
+                UInt8(48 + d / 10),
+                UInt8(48 + d % 10)
+            ]
+            return String(decoding: bytes, as: UTF8.self)
+        }
+    }
+
+    static func dayKeys(offsets: ClosedRange<Int>, now: Date, calendar: Calendar = .current) -> Set<String> {
+        if calendar.identifier == .gregorian {
+            let todayIndex = DayKeyFastCache.shared.dayIndex(for: now, timeZone: calendar.timeZone)
+            var keys: Set<String> = []
+            keys.reserveCapacity(offsets.count)
+            for offset in offsets {
+                if let key = DayKeyFastCache.shared.key(forDayIndex: todayIndex - Int64(offset)) {
+                    keys.insert(key)
+                }
+            }
+            return keys
+        }
+        return Set(UsageHistory.dayStarts(offsets, now: now, calendar: calendar)
+            .map { dayKey(from: $0, calendar: calendar) })
+    }
+
     static func dayKey(from date: Date, calendar: Calendar = .current) -> String {
+        if calendar.identifier == .gregorian, let fast = DayKeyFastCache.shared.key(for: date, timeZone: calendar.timeZone) {
+            return fast
+        }
         let components = calendar.dateComponents([.year, .month, .day], from: date)
         let y = max(0, min(9999, components.year ?? 0))
         let m = max(0, min(99, components.month ?? 0))
         let d = max(0, min(99, components.day ?? 0))
-        var bytes: [UInt8] = [
+        let bytes: [UInt8] = [
             UInt8(48 + (y / 1000) % 10),
             UInt8(48 + (y / 100) % 10),
             UInt8(48 + (y / 10) % 10),

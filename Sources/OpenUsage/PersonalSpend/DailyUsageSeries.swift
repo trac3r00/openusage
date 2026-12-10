@@ -105,11 +105,15 @@ struct ModelUsageBreakdown: Hashable, Sendable, Codable {
 /// `SpendTileMapper.appendTokenUsage` needs to render the spend tiles with unknown-model warnings.
 /// Shared result shape of the native log scanners (Claude, Codex).
 struct LogUsageScan: Hashable, Sendable, Codable {
-    var series: DailyUsageSeries
-    var modelUsage: ModelUsageSeries?
-    /// `yyyy-MM-dd` day key → models without known pricing, whether excluded or estimated with a fallback.
+    var series: DailyUsageSeries { didSet { cacheToken = UUID() } }
+    var modelUsage: ModelUsageSeries? { didSet { cacheToken = UUID() } }
     var unknownModelsByDay: [String: Set<String>]
     var fallbackPricingModelsByDay: [String: Set<String>]?
+    private(set) var cacheToken: UUID = UUID()
+
+    private enum CodingKeys: String, CodingKey {
+        case series, modelUsage, unknownModelsByDay, fallbackPricingModelsByDay
+    }
 
     init(
         series: DailyUsageSeries, modelUsage: ModelUsageSeries? = nil,
@@ -119,6 +123,21 @@ struct LogUsageScan: Hashable, Sendable, Codable {
         self.modelUsage = modelUsage
         self.unknownModelsByDay = unknownModelsByDay
         self.fallbackPricingModelsByDay = fallbackPricingModelsByDay
+        self.cacheToken = UUID()
+    }
+
+    static func == (lhs: LogUsageScan, rhs: LogUsageScan) -> Bool {
+        lhs.series == rhs.series
+            && lhs.modelUsage == rhs.modelUsage
+            && lhs.unknownModelsByDay == rhs.unknownModelsByDay
+            && lhs.fallbackPricingModelsByDay == rhs.fallbackPricingModelsByDay
+    }
+
+    func hash(into hasher: inout Hasher) {
+        hasher.combine(series)
+        hasher.combine(modelUsage)
+        hasher.combine(unknownModelsByDay)
+        hasher.combine(fallbackPricingModelsByDay)
     }
 }
 

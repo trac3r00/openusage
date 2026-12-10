@@ -35,24 +35,33 @@ enum TotalSpendAggregator {
         localSliceLabel: String = "This Mac"
     ) -> TotalSpend {
         var kinds: [ProviderKind] = []
-        for account in accounts where !kinds.contains(account.kind) { kinds.append(account.kind) }
+        var accountsByKind: [ProviderKind: [TotalSpendAccount]] = [:]
+        for account in accounts {
+            if accountsByKind[account.kind] == nil { kinds.append(account.kind) }
+            accountsByKind[account.kind, default: []].append(account)
+        }
+        let todayKey = DailyUsageAccumulator.dayKey(from: now, calendar: calendar)
+        var cachedPeriodDayKeys: Set<String>?
+        let resolvedDayKeys: () -> Set<String> = {
+            if let cachedPeriodDayKeys { return cachedPeriodDayKeys }
+            let computed = Self.dayKeys(for: period, now: now, calendar: calendar)
+            cachedPeriodDayKeys = computed
+            return computed
+        }
+        let claudeLocallyPresent = accountsByKind[.claude] != nil && localScans[.claude].flatMap {
+            localSlice(kind: .claude, scan: $0, period: period, todayKey: todayKey, dayKeys: resolvedDayKeys)
+        } != nil
 
         let slices = kinds.flatMap { kind -> [TotalSpendSlice] in
-            let kindAccounts = accounts.filter { $0.kind == kind }
+            let kindAccounts = accountsByKind[kind] ?? []
             let named = kindAccounts.count > 1
             if localLogKinds.contains(kind), let scan = localScans[kind],
-               let local = localSlice(kind: kind, scan: scan, period: period, now: now, calendar: calendar) {
+               let local = localSlice(kind: kind, scan: scan, period: period, todayKey: todayKey, dayKeys: resolvedDayKeys) {
                 return [local.labeled(named ? localSliceLabel : nil)]
             }
-            // Claude Code billed to an Anthropic API organization is already in Claude's local logs
-            // when this Mac has them, so the organization's slice leaves its Claude Code rows out.
-            let claudeCodeCountedLocally = kind == .anthropicAPI && claudeLocallyCounted(
-                accounts: accounts, localScans: localScans, period: period, now: now, calendar: calendar
-            )
+            let claudeCodeCountedLocally = kind == .anthropicAPI && claudeLocallyPresent
             return kindAccounts.compactMap { account in
                 let breakdowns = account.snapshot?.usageBreakdowns ?? [:]
-                // A snapshot read on an earlier day still holds that day's "Today"; it counts for
-                // nothing until the account refreshes.
                 guard let breakdown = breakdowns[ReportedSpendBreakdowns.key(for: period)],
                       breakdown.archivedTitle(at: now) == nil
                 else { return nil }
@@ -67,18 +76,69 @@ enum TotalSpendAggregator {
         return TotalSpend(period: period, slices: slices)
     }
 
+    private static func dayKeys(for period: TotalSpendPeriod, now: Date, calendar: Calendar) -> Set<String> {
+        guard let offsets = period.window.dayOffsets else { return [] }
+        return DailyUsageAccumulator.dayKeys(offsets: offsets, now: now, calendar: calendar)
+    }
+
+    private final class LocalSliceCache: @unchecked Sendable {
+        static let shared = LocalSliceCache()
+        private struct Key: Hashable {
+            let kind: ProviderKind
+            let scanToken: UUID
+            let period: TotalSpendPeriod
+            let todayKey: String
+        }
+        private let lock = NSLock()
+        private var entries: [Key: TotalSpendSlice?] = [:]
+
+        func value(
+            kind: ProviderKind, scanToken: UUID, period: TotalSpendPeriod, todayKey: String,
+            compute: () -> TotalSpendSlice?
+        ) -> TotalSpendSlice? {
+            let key = Key(kind: kind, scanToken: scanToken, period: period, todayKey: todayKey)
+            lock.lock()
+            if let hit = entries[key] {
+                lock.unlock()
+                return hit
+            }
+            lock.unlock()
+            let computed = compute()
+            lock.lock()
+            if entries.count > 128 { entries.removeAll(keepingCapacity: true) }
+            entries[key] = computed
+            lock.unlock()
+            return computed
+        }
+    }
+
     static func localSlice(
         kind: ProviderKind, scan: LogUsageScan, period: TotalSpendPeriod, now: Date, calendar: Calendar
     ) -> TotalSpendSlice? {
-        guard let offsets = period.window.dayOffsets else { return nil }
-        let dayKeys = Set(UsageHistory.dayStarts(offsets, now: now, calendar: calendar)
-            .map { DailyUsageAccumulator.dayKey(from: $0, calendar: calendar) })
-        let days = scan.series.daily.filter { dayKeys.contains($0.date) }
-        let dollars = days.reduce(0.0) { acc, day in
-            guard let cost = day.costUSD, cost.isFinite, cost > 0 else { return acc }
-            return acc + cost
+        let todayKey = DailyUsageAccumulator.dayKey(from: now, calendar: calendar)
+        return LocalSliceCache.shared.value(kind: kind, scanToken: scan.cacheToken, period: period, todayKey: todayKey) {
+            localSliceUncached(kind: kind, scan: scan, dayKeys: dayKeys(for: period, now: now, calendar: calendar))
         }
-        let tokens = Double(days.reduce(0) { $0 + max($1.totalTokens, 0) })
+    }
+
+    private static func localSlice(
+        kind: ProviderKind, scan: LogUsageScan, period: TotalSpendPeriod, todayKey: String, dayKeys: () -> Set<String>
+    ) -> TotalSpendSlice? {
+        LocalSliceCache.shared.value(kind: kind, scanToken: scan.cacheToken, period: period, todayKey: todayKey) {
+            localSliceUncached(kind: kind, scan: scan, dayKeys: dayKeys())
+        }
+    }
+
+    private static func localSliceUncached(
+        kind: ProviderKind, scan: LogUsageScan, dayKeys: Set<String>
+    ) -> TotalSpendSlice? {
+        guard !dayKeys.isEmpty else { return nil }
+        var dollars = 0.0
+        var tokens = 0
+        for day in scan.series.daily where dayKeys.contains(day.date) {
+            if let cost = day.costUSD, cost.isFinite, cost > 0 { dollars += cost }
+            if day.totalTokens > 0 { tokens += day.totalTokens }
+        }
         guard dollars > 0 || tokens > 0 else { return nil }
 
         var models = ModelMerger()
@@ -88,16 +148,8 @@ enum TotalSpendAggregator {
                 models.add(TotalSpendModel(name: model.model, dollars: safeDollars, tokens: Double(max(model.totalTokens, 0))))
             }
         }
-        return TotalSpendSlice(id: "\(kind.rawValue).local", kind: kind, amountUSD: dollars, tokenCount: tokens,
+        return TotalSpendSlice(id: "\(kind.rawValue).local", kind: kind, amountUSD: dollars, tokenCount: Double(tokens),
                                estimated: true, models: models.result)
-    }
-
-    /// Whether Claude's local logs make a slice for the period, so its Claude Code use is counted there.
-    private static func claudeLocallyCounted(
-        accounts: [TotalSpendAccount], localScans: [ProviderKind: LogUsageScan], period: TotalSpendPeriod, now: Date, calendar: Calendar
-    ) -> Bool {
-        guard accounts.contains(where: { $0.kind == .claude }), let scan = localScans[.claude] else { return false }
-        return localSlice(kind: .claude, scan: scan, period: period, now: now, calendar: calendar) != nil
     }
 
     static func reportedSlice(

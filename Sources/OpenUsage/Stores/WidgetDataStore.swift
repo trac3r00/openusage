@@ -218,21 +218,38 @@ final class WidgetDataStore {
     }
 
     func refreshHourlyReads() async {
-        for id in registry.providers.map(\.id) {
+        let targets: [(id: String, provider: ProviderRuntime, snapshot: ProviderSnapshot)] = registry.providers.compactMap { entry in
+            let id = entry.id
             guard let provider = providersByID[id], inFlight[id] == nil, let snapshot = snapshots[id],
                   backoffs[id]?.holds(at: now(), forced: false) != true
-            else { continue }
-            let read = await ProviderRefreshDeadline.run(timeout: providerRefreshTimeout) {
-                await provider.refreshHourlyReads(of: snapshot)
-            }
-            guard let read else {
-                AppLog.warn(.refresh, "\(id) hourly reads timed out after \(Int(providerRefreshTimeout))s")
+            else { return nil }
+            return (id, provider, snapshot)
+        }
+        guard !targets.isEmpty else { return }
+        let timeout = providerRefreshTimeout
+        let tasks = targets.map { target in
+            (
+                target,
+                Task { @MainActor in
+                    await ProviderRefreshDeadline.run(timeout: timeout) {
+                        await target.provider.refreshHourlyReads(of: target.snapshot)
+                    }
+                }
+            )
+        }
+        var changed = false
+        for (target, task) in tasks {
+            guard let read = await task.value else {
+                AppLog.warn(.refresh, "\(target.id) hourly reads timed out after \(Int(timeout))s")
                 continue
             }
-            guard let updated = read, providersByID[id] === provider, snapshots[id] == snapshot else { continue }
-            snapshots[id] = updated
-            cache.save(snapshots)
+            guard let updated = read, providersByID[target.id] === target.provider, snapshots[target.id] == target.snapshot else {
+                continue
+            }
+            snapshots[target.id] = updated
+            changed = true
         }
+        if changed { cache.save(snapshots) }
     }
 
     private func recordFailure(_ failure: RefreshFailure, providerID: String) -> RefreshOutcome {

@@ -160,18 +160,18 @@ final class AppContainer {
         guard !isRefreshingNow else { return }
         isRefreshingNow = true
         defer { isRefreshingNow = false }
+        localSpend.refresh(accountKinds: Set(accounts.accounts.map(\.kind)))
         await hubs.syncDue(maxAge: 0)
         await dataStore.refreshAll(force: true)
     }
 
     func startRefreshing() {
         guard refreshTask == nil else { return }
-        // The loop holds what it reads, never the container, so releasing the container ends it.
-        refreshTask = Task { [hubs, dataStore, quotaNotifications, layout, defaults, telemetry] in
+        refreshTask = Task { [hubs, dataStore, localSpend, accounts, quotaNotifications, layout, defaults, telemetry] in
             while !Task.isCancelled {
+                localSpend.refresh(accountKinds: Set(accounts.accounts.map(\.kind)))
                 await hubs.syncDue()
                 await dataStore.refreshAll()
-                localSpend.refresh(accountKinds: Set(accounts.accounts.map(\.kind)))
                 await quotaNotifications.evaluate(
                     layout.visibleDescriptors,
                     data: dataStore.data(for:),
