@@ -7,6 +7,12 @@ struct DashboardMetricRow: View {
     var paceTooltip: String?
     var valueTooltip: String?
     var resetTooltip: String?
+    /// Where a hovered reset would leave this row's bar.
+    var previewFill: Double?
+    /// What the row would read once the hovered reset lands.
+    var previewValue: String?
+    /// Hovering the reset previews it on this row's bar.
+    var onResetHover: ((Bool) -> Void)?
     var figure: (AnyView) -> AnyView = { $0 }
 
     static let font: Font = .system(size: 12)
@@ -19,10 +25,10 @@ struct DashboardMetricRow: View {
                 HStack(spacing: DashboardGrid.columnGap) {
                     label
                         .frame(width: DashboardGrid.labelWidth, alignment: .leading)
-                    LevelIndicator(fill: fill, severity: severity, paceMark: model.paceMark)
+                    LevelIndicator(fill: fill, severity: severity, paceMark: model.paceMark, previewFill: previewFill)
                         .frame(height: DashboardGrid.levelHeight)
                         .hoverTooltip(paceTooltip)
-                    valueText(value, severity: severity)
+                    valueText(previewValue ?? value, severity: severity)
                         .frame(width: DashboardGrid.valueWidth, alignment: .trailing)
                     resetText(reset, isUsedUp: isUsedUp)
                         .frame(width: model.showsClockTimes ? DashboardGrid.clockResetWidth : DashboardGrid.resetWidth, alignment: .trailing)
@@ -107,6 +113,8 @@ struct DashboardMetricRow: View {
             Button(action: onToggleResetDisplay) { text }
                 .buttonStyle(.plain)
                 .hoverTooltip(resetTooltip)
+                .onHover { onResetHover?($0) }
+                .onDisappear { onResetHover?(false) }
         } else {
             text
         }

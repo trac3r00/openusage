@@ -10,7 +10,9 @@ final class DashboardLabelFitTests: XCTestCase {
         let amount = Text("$999.99").font(DashboardMetricRow.font).monospacedDigit()
         XCTAssertLessThanOrEqual(width(amount), DashboardGrid.valueWidth)
 
-        XCTAssertLessThanOrEqual(width(Text("Free Requests").font(DashboardMetricRow.font)), DashboardGrid.labelWidth)
+        for label in ["Free Requests", "Gemini Weekly", "Argon Weekly", "Claude Weekly"] {
+            XCTAssertLessThanOrEqual(width(Text(label).font(DashboardMetricRow.font)), DashboardGrid.labelWidth, label)
+        }
     }
 
     func testLongAccountNameLeavesThePlanReadable() throws {

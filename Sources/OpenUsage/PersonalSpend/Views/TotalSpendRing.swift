@@ -162,6 +162,7 @@ enum TotalSpendPalette {
         "copilot": hex(0xA855F7),
         "devin": hex(0x0294DE),
         "muse": hex(0x0866FF),
+        "mistral": hex(0xFA520F),
         "ollama": dynamic(light: 0x48484A, dark: 0xC7C7CC),
         "zai": dynamic(light: 0x2D2D2D, dark: 0xD1D1D6)
     ]

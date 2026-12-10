@@ -4,6 +4,7 @@ struct AccountListView: View {
     @Environment(AppContainer.self) private var container
     @Environment(LayoutStore.self) private var layout
     @Environment(PopoverState.self) private var popover
+    @Environment(WidgetDataStore.self) private var dataStore
     let reorderSpaceName: String
     @Binding var reorderLift: ReorderLift?
     let frameStore: ReorderFrameStore
@@ -46,7 +47,8 @@ struct AccountListView: View {
         AccountListRow(
             provider: provider,
             grip: { ReorderGrip().highPriorityGesture(accountDragGesture(for: provider)) },
-            onOpen: { withAnimation(Motion.navigation) { popover.customizeProviderID = provider.id } }
+            onOpen: { withAnimation(Motion.navigation) { popover.customizeProviderID = provider.id } },
+            needsSignIn: dataStore.needsSignIn(provider.id)
         )
         .opacity(activeProviderID == provider.id ? 0 : 1)
         .reorderFrame(id: provider.id, in: .named(reorderSpaceName))

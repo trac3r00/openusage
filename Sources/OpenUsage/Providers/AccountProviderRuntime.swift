@@ -80,12 +80,15 @@ final class AccountProviderRuntime: ProviderRuntime {
         switch account.kind {
         case .claude:
             let status = claude.session?.resetGrants.check?.status
+            let now = now()
+            let credits = claudeResetCredits(now: now)
             return ResetClaimService(
                 accountID: account.cardID,
-                isClaimable: status?.claimableGrantID != nil,
-                confirmDetail: status?.confirmDetail,
+                isClaimable: status?.claimableGrantID(now: now) != nil,
+                confirmDetail: status?.confirmDetail(now: now),
                 claimReset: { [self] _, redeemRequestID in await claimClaudeResetGrant(redeemRequestID: redeemRequestID) },
-                refreshAccount: refreshAccount
+                refreshAccount: refreshAccount,
+                credits: credits
             )
         case .codex:
             return ResetClaimService(
@@ -107,7 +110,7 @@ final class AccountProviderRuntime: ProviderRuntime {
                 windowResets: unexpiredZAIResets ?? [],
                 claimWindowReset: { [self] reset, requestID in await claimZAIReset(reset, requestID: requestID) }
             )
-        case .cursor, .antigravity, .copilot, .devin, .grok, .muse, .ollama, .opencodeGo, .openrouter, .anthropicAPI:
+        case .cursor, .antigravity, .copilot, .devin, .grok, .muse, .ollama, .opencodeGo, .openrouter, .anthropicAPI, .mistral:
             return nil
         }
     }
@@ -116,7 +119,7 @@ final class AccountProviderRuntime: ProviderRuntime {
         switch account.kind {
         case .claude: restoreClaude(snapshot)
         case .muse: museLastKnown = snapshot.lines
-        case .codex, .cursor, .antigravity, .copilot, .devin, .grok, .ollama, .opencodeGo, .openrouter, .anthropicAPI, .zai: break
+        case .codex, .cursor, .antigravity, .copilot, .devin, .grok, .ollama, .opencodeGo, .openrouter, .anthropicAPI, .mistral, .zai: break
         }
     }
 
@@ -172,6 +175,7 @@ final class AccountProviderRuntime: ProviderRuntime {
             case .opencodeGo: try await refreshOpenCode(credential)
             case .openrouter: try await refreshOpenRouter(credential)
             case .anthropicAPI: try await refreshAnthropicAPI(credential)
+            case .mistral: try await refreshMistral(credential)
             case .zai: try await refreshZAI(credential)
             }
         } catch ProviderError.signInExpired {
@@ -378,6 +382,31 @@ final class AccountProviderRuntime: ProviderRuntime {
         return usage
     }
 
+    private func refreshMistral(_ credential: AccountCredential) async throws -> ProviderUsage {
+        let token: String
+        switch credential {
+        case .apiKey(let key): token = key
+        case .oauth(let tokens): token = tokens.accessToken
+        }
+        let client = MistralUsageClient(http: http)
+        let budget = try await client.fetchBudget(token: token)
+        try ProviderError.requireSuccess(budget, kind: .mistral)
+        if planBodyRead.isDue(at: now()) {
+            let subscription = successBody(try? await client.fetchSubscription(token: token))
+            planBodyRead.record(subscription, at: now())
+        }
+        let whoamiBody: Data? = if planBodyRead.value == nil {
+            successBody(try? await client.fetchWhoAmI(token: token))
+        } else {
+            nil
+        }
+        return try MistralUsageMapper.map(
+            budgetBody: budget.body,
+            subscriptionBody: planBodyRead.value,
+            whoamiBody: whoamiBody
+        )
+    }
+
     private func successBody(_ response: HTTPResponse?) -> Data? {
         guard let response, (200..<300).contains(response.statusCode) else { return nil }
         return response.body
@@ -439,6 +468,7 @@ final class AccountProviderRuntime: ProviderRuntime {
         let usage = try await refresh(credential)
         var snapshot = ProviderSnapshot(provider: provider, plan: usage.plan, lines: usage.lines, notice: usage.notice)
         snapshot.lineTitles = usage.lineTitles.isEmpty ? nil : usage.lineTitles
+        snapshot.resetCredits = usage.resetCredits.isEmpty ? nil : usage.resetCredits
         HistoryRow.append(to: &snapshot, for: widgetDescriptors, in: usage.history)
         ReportedSpendBreakdowns.append(to: &snapshot, in: usage.history, parts: usage.spendHistories) // PERSONAL BUILD: Total Spend
         return snapshot

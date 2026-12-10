@@ -7,7 +7,7 @@ final class ClaudeResetClaimTests: XCTestCase {
     private nonisolated static let requestID = "11111111-2222-3333-4444-555555555555"
     private nonisolated static let grantsBlock = """
         {"eligible":true,"at_limit":false,"grants":[{"id":"opus55-launch-promax-20260921","resets_left":1,
-        "ends_at":"2026-10-22T16:00:00+00:00","clears":["five_hour","seven_day"],"paused":false,"usable_now":true,
+        "ends_at":"2099-01-01T00:00:00+00:00","clears":["five_hour","seven_day"],"paused":false,"usable_now":true,
         "use_requires_limit":false}],"next_grant_id":"opus55-launch-promax-20260921"}
         """
 
@@ -134,6 +134,51 @@ final class ClaudeResetClaimTests: XCTestCase {
         XCTAssertEqual(saved.accessToken, "token-b")
     }
 
+    func testAClaimStillRefusedAfterARenewalDoesNotAskForANewSignIn() async throws {
+        let http = makeHTTP(claim: { _ in HTTPResponse(statusCode: 401, headers: [:], body: Data()) })
+        let runtime = try makeRuntime(http: http)
+        await prime(runtime)
+
+        let outcome = await runtime.claimClaudeResetGrant(redeemRequestID: Self.requestID)
+
+        XCTAssertEqual(outcome, .failed(.notPermitted), "the renewal proved the sign-in, so signing in again can't help")
+        XCTAssertEqual(http.requests.filter { $0.url.path == "/v1/oauth/token" }.count, 1)
+        XCTAssertEqual(
+            http.requests.filter { $0.url.path.hasSuffix("/reset_rate_limits") }.map { $0.headers["Authorization"] },
+            ["Bearer token-a", "Bearer token-b"]
+        )
+    }
+
+    func testAProfileReadRefusingACutShortTokenRenewsTheSignInBeforeTheClaim() async throws {
+        let http = makeHTTP(
+            profile: { request in request.headers["Authorization"] == "Bearer token-a" ? HTTPResponse(statusCode: 401, headers: [:], body: Data()) : nil },
+            claim: { _ in .json(#"{"result":"reset","resets_left":0}"#) }
+        )
+        let runtime = try makeRuntime(http: http)
+        await prime(runtime)
+        runtime.claude.session?.organizationUUID = nil
+
+        let outcome = await runtime.claimClaudeResetGrant(redeemRequestID: Self.requestID)
+
+        XCTAssertEqual(outcome, .success)
+        XCTAssertEqual(
+            http.requests.filter { $0.url.path.hasSuffix("/reset_rate_limits") }.map { $0.headers["Authorization"] },
+            ["Bearer token-b"]
+        )
+    }
+
+    func testTheHourlyGrantsReadRenewsACutShortToken() async throws {
+        let http = makeHTTP(
+            grantsRefusing: "Bearer token-a",
+            claim: { _ in .json(#"{"result":"reset","resets_left":0}"#) }
+        )
+        let runtime = try makeRuntime(http: http)
+        await prime(runtime)
+
+        XCTAssertNotNil(runtime.claude.session?.resetGrants.check?.status, "the grants were read with the renewed token")
+        XCTAssertEqual(http.requests.filter { $0.url.path == "/v1/oauth/token" }.count, 1)
+    }
+
     func testScopeRefusedClaimSaysTheSignInCantUseResetsAndKeepsTheCheck() async throws {
         let refusal = #"{"type":"error","error":{"type":"permission_error","message":"OAuth token does not meet scope requirement user:inference"}}"#
         let http = makeHTTP(claim: { _ in HTTPResponse(statusCode: 403, headers: [:], body: Data(refusal.utf8)) })
@@ -251,15 +296,21 @@ final class ClaudeResetClaimTests: XCTestCase {
 
     private func makeHTTP(
         grants: String = grantsBlock,
+        grantsRefusing refusedAuthorization: String? = nil,
+        profile: @escaping @Sendable (HTTPRequest) -> HTTPResponse? = { _ in nil },
         claim: @escaping @Sendable (HTTPRequest) throws -> HTTPResponse
     ) -> RoutingHTTPClient {
         RoutingHTTPClient { request in
             switch request.url.path {
             case "/api/oauth/usage":
+                if request.isClaudeResetGrantsCheck, request.headers["Authorization"] == refusedAuthorization {
+                    return HTTPResponse(statusCode: 401, headers: [:], body: Data())
+                }
                 return request.isClaudeResetGrantsCheck
                     ? .json(#"{"cedar_ember":\#(grants)}"#)
                     : .json(#"{"five_hour":{"utilization":100,"resets_at":"2099-01-01T00:00:00.000Z"}}"#)
             case "/api/oauth/profile":
+                if let answer = profile(request) { return answer }
                 return .json(#"{"account":{"uuid":"acct"},"organization":{"uuid":"\#(Self.orgUUID)","organization_type":"claude_max"}}"#)
             case "/v1/oauth/token":
                 return .json(#"{"access_token":"token-b","refresh_token":"refresh-b","expires_in":3600}"#)

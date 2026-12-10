@@ -22,10 +22,11 @@ extension AntigravityLogin {
 
 struct AntigravityUsageClient: Sendable {
     static let unavailableMessage = "Antigravity usage is temporarily unavailable. Try again shortly."
-    // The daily endpoint can omit Gemini quotas from a successful response; prefer production.
+    // Live Antigravity usage and the separate Argon quota group come from the daily endpoint; keep
+    // production second as a fallback when daily is unavailable or omits a shared pool.
     static let cloudCodeURLs = [
-        "https://cloudcode-pa.googleapis.com",
-        "https://daily-cloudcode-pa.googleapis.com"
+        "https://daily-cloudcode-pa.googleapis.com",
+        "https://cloudcode-pa.googleapis.com"
     ]
     static let loadCodeAssistPath = "/v1internal:loadCodeAssist"
     static let quotaSummaryPath = "/v1internal:retrieveUserQuotaSummary"
@@ -50,15 +51,16 @@ struct AntigravityUsageClient: Sendable {
         throw ProviderError.unavailable(Self.unavailableMessage)
     }
 
-    /// The Antigravity client's own User-Agent shape (`%s/%s (aidev_client; os_type=…; arch=…)` in its
-    /// language server). Google marks other callers `UNSUPPORTED_CLIENT` and drops `paidTier`.
+    /// The Antigravity Hub User-Agent shape (`antigravity/hub/<version> (aidev_client; os_type=…; arch=…)`).
+    /// Google withholds `paidTier` and the `Gemini 4 Argon` quota group when the subclient or version is
+    /// missing or below the Argon floor.
     static let clientUserAgent: String = {
         #if arch(arm64)
         let arch = "arm64"
         #else
         let arch = "amd64"
         #endif
-        return "antigravity/2.24.0 (aidev_client; os_type=darwin; arch=\(arch))"
+        return "antigravity/hub/2.24.0 (aidev_client; os_type=darwin; arch=\(arch))"
     }()
 
     static let loadCodeAssistPayload = Data(

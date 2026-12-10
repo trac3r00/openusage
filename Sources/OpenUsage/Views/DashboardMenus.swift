@@ -8,6 +8,7 @@ enum DashboardCommand: Equatable {
     case editAccount(String)
     case shareScreenshot([String])
     case setPinned(String, Bool)
+    case signInAgain(String)
 }
 
 struct DashboardMenuItem: Equatable {
@@ -38,14 +39,15 @@ enum DashboardMenus {
             : DashboardMenuItem(title: "Pin", command: .setPinned(metricID, true), systemImage: "pin")
     }
 
-    static func account(_ account: DashboardAccount, status: String?) -> Sections {
+    /// `canSignInAgain` for an account signed in through a browser here, not a key or a hub's login.
+    static func account(_ account: DashboardAccount, status: String?, canSignInAgain: Bool = false) -> Sections {
         [
             status.map { [DashboardMenuItem(title: $0)] } ?? [],
             [
                 DashboardMenuItem(title: "Refresh", command: .refresh([account.id])),
                 DashboardMenuItem(title: "Rename", command: .rename(account.id)),
                 DashboardMenuItem(title: "Edit Account…", command: .editAccount(account.id)),
-            ],
+            ] + (canSignInAgain ? [DashboardMenuItem(title: "Sign In Again…", command: .signInAgain(account.id))] : []),
             [DashboardMenuItem(title: "Share Screenshot", command: .shareScreenshot([account.id]))],
             account.provider.organizationBillingPage.map { [DashboardMenuItem(title: "Organization Billing", command: .open($0))] } ?? [],
         ].filter { !$0.isEmpty }

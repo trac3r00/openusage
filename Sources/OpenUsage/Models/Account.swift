@@ -20,6 +20,7 @@ enum ProviderKind: String, Codable, CaseIterable, Sendable {
     case opencodeGo = "opencode"
     case openrouter
     case anthropicAPI = "anthropic-api"
+    case mistral
     case zai
 
     var displayName: String {
@@ -36,6 +37,7 @@ enum ProviderKind: String, Codable, CaseIterable, Sendable {
         case .opencodeGo: "OpenCode"
         case .openrouter: "OpenRouter"
         case .anthropicAPI: "Anthropic API"
+        case .mistral: "Mistral"
         case .zai: "Z.ai"
         }
     }
@@ -63,6 +65,8 @@ enum ProviderKind: String, Codable, CaseIterable, Sendable {
                            .init(label: "Credits", url: URL(string: "https://openrouter.ai/settings/credits")!)]
         case .anthropicAPI: [.init(label: "Status Page", url: URL(string: "https://status.claude.com")!),
                              .init(label: "Usage Dashboard", url: URL(string: "https://platform.claude.com/usage")!)]
+        case .mistral: [.init(label: "Usage Dashboard", url: URL(string: "https://admin.mistral.ai/organization/billing")!),
+                        .init(label: "API Keys", url: URL(string: "https://console.mistral.ai/api-keys")!)]
         case .zai: [.init(label: "Usage Dashboard", url: URL(string: "https://z.ai/manage-apikey/coding-plan/personal/my-plan")!),
                     .init(label: "API Keys", url: URL(string: "https://z.ai/manage-apikey/apikey-list")!)]
         }
@@ -72,6 +76,7 @@ enum ProviderKind: String, Codable, CaseIterable, Sendable {
         switch self {
         case .claude, .codex, .cursor, .antigravity, .devin, .grok, .muse: [.oauth]
         case .copilot: [.oauth, .organizationToken]
+        case .mistral: [.oauth, .apiKey(keyPage: URL(string: "https://console.mistral.ai/api-keys")!)]
         case .ollama: [.apiKey(keyPage: URL(string: "https://ollama.com/settings/keys")!)]
         case .opencodeGo: [.apiKey(keyPage: URL(string: "https://opencode.ai/console")!)]
         case .openrouter: [.apiKey(keyPage: URL(string: "https://openrouter.ai/settings/management-keys")!)]

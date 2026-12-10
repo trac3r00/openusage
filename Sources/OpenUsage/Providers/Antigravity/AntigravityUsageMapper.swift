@@ -19,7 +19,7 @@ enum AntigravityUsageMapper {
         guard !groupLists.isEmpty else { return nil }
 
         var pooled: [String: (fraction: Double, resetTime: Date?)] = [:]
-        for bucket in groupLists.joined().filter({ $0.displayName != argonGroupName }).flatMap({ $0.buckets ?? [] }) {
+        for bucket in groupLists.joined().filter({ !isArgonGroup($0) }).flatMap({ $0.buckets ?? [] }) {
             guard let id = bucket.bucketId, summaryBuckets.contains(where: { $0.bucketID == id }) else {
                 AppLog.warn(LogTag.plugin("antigravity"), "quota summary: skipping unrecognized bucket id '\(bucket.bucketId ?? "<absent>")'")
                 continue
@@ -45,10 +45,15 @@ enum AntigravityUsageMapper {
         return lines
     }
 
-    private static let argonGroupName = "Gemini 4 Argon"
+    private static let argonGroupNames: Set<String> = ["Gemini 4 Argon", "Gemini 4 Argon Models"]
+
+    private static func isArgonGroup(_ group: QuotaSummaryGroup) -> Bool {
+        guard let name = group.displayName else { return false }
+        return argonGroupNames.contains(name)
+    }
 
     private static func argonWeeklyLine(_ groups: [QuotaSummaryGroup]) -> MetricLine? {
-        let argonGroups = groups.filter { $0.displayName == argonGroupName }
+        let argonGroups = groups.filter(isArgonGroup)
         guard !argonGroups.isEmpty else { return nil }
         let buckets = argonGroups.flatMap { $0.buckets ?? [] }
         for bucket in buckets where bucket.window != "weekly" {
@@ -80,7 +85,7 @@ enum AntigravityUsageMapper {
 
     static func isCompleteSummary(_ data: Data) -> Bool {
         guard let groups = summaryGroups(data) else { return false }
-        let shared = groups.filter { $0.displayName != argonGroupName }
+        let shared = groups.filter { !isArgonGroup($0) }
         let usable = Set(shared.flatMap { $0.buckets ?? [] }.compactMap { bucket in
             bucket.remainingFraction?.isFinite == true ? bucket.bucketId : nil
         })
@@ -89,7 +94,7 @@ enum AntigravityUsageMapper {
 
     private static func summaryGroups(_ data: Data) -> [QuotaSummaryGroup]? {
         guard let envelope = try? JSONDecoder().decode(QuotaSummaryEnvelope.self, from: data) else { return nil }
-        return envelope.response?.groups ?? envelope.groups
+        return envelope.response?.groups ?? envelope.quotaSummary?.groups ?? envelope.groups
     }
 
     static let paidTierPlans = ["g1-pro-tier": "Google AI Pro", "g1-ultra-tier": "Google AI Ultra", "g1-ultra-lite-tier": "Google AI Ultra Lite"]
@@ -121,6 +126,7 @@ enum AntigravityUsageMapper {
 
 private struct QuotaSummaryEnvelope: Decodable {
     let response: QuotaSummaryRoot?
+    let quotaSummary: QuotaSummaryRoot?
     let groups: [QuotaSummaryGroup]?
 }
 
@@ -149,13 +155,27 @@ private struct QuotaSummaryBucket: Decodable {
     let disabled: Bool?
     let hasInvalidDisabledFlag: Bool
 
-    private enum CodingKeys: String, CodingKey { case bucketId, remainingFraction, resetTime, window, disabled }
+    private struct Remaining: Decodable {
+        let remainingFraction: Double?
+        let resetTime: String?
+    }
+
+    private enum CodingKeys: String, CodingKey { case bucketId, remainingFraction, resetTime, remaining, window, disabled }
 
     init(from decoder: Decoder) {
         let container = try? decoder.container(keyedBy: CodingKeys.self)
         bucketId = container.flatMap { (try? $0.decodeIfPresent(String.self, forKey: .bucketId)) ?? nil }
-        remainingFraction = container.flatMap { (try? $0.decodeIfPresent(Double.self, forKey: .remainingFraction)) ?? nil }
-        resetTime = container.flatMap { (try? $0.decodeIfPresent(String.self, forKey: .resetTime)) ?? nil }
+        let nested = container.flatMap { (try? $0.decodeIfPresent(Remaining.self, forKey: .remaining)) ?? nil }
+        if let container, container.contains(.remainingFraction) {
+            remainingFraction = (try? container.decodeIfPresent(Double.self, forKey: .remainingFraction)) ?? nil
+        } else {
+            remainingFraction = nested?.remainingFraction
+        }
+        if let container, container.contains(.resetTime) {
+            resetTime = (try? container.decodeIfPresent(String.self, forKey: .resetTime)) ?? nil
+        } else {
+            resetTime = nested?.resetTime
+        }
         window = container.flatMap { (try? $0.decodeIfPresent(String.self, forKey: .window)) ?? nil }
         do {
             disabled = try container?.decodeIfPresent(Bool.self, forKey: .disabled)

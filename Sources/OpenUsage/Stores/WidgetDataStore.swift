@@ -272,6 +272,11 @@ final class WidgetDataStore {
         backoffs[providerID].flatMap { $0.providerAsked ? nil : $0.message }
     }
 
+    /// Whether the account's last refresh failed because its sign-in expired.
+    func needsSignIn(_ providerID: String) -> Bool {
+        backoffs[providerID]?.needsSignIn == true
+    }
+
     func notice(for providerID: String) -> String? {
         backoffs[providerID] == nil ? snapshots[providerID]?.notice : errorMessage(for: providerID)
     }

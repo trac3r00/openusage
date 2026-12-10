@@ -2,7 +2,7 @@
 
 OpenUsage is a SwiftPM-based macOS menu-bar app that shows the usage limits of the AI coding accounts a
 user adds within the app (Claude, Codex, Cursor, Copilot, Antigravity, Devin, Grok, Muse Code, Ollama,
-OpenCode, OpenRouter, Anthropic API, Z.ai).
+OpenCode, OpenRouter, Anthropic API, Mistral, Z.ai).
 
 This file documents the engineering conventions for the project. Read it before contributing.
 

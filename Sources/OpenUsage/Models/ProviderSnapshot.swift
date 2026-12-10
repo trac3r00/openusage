@@ -9,6 +9,9 @@ struct ProviderSnapshot: Hashable, Sendable, Codable {
     var usageBreakdowns: [String: UsageBreakdown]?
     /// Row titles this reading renames, keyed by line label. Older snapshots carry none.
     var lineTitles: [String: String]?
+    /// The resets the Limit Resets popover lists, so a relaunch keeps their kinds and windows until the
+    /// next grants read. Older snapshots carry none.
+    var resetCredits: [ResetCredit]?
     var notice: String?
     var refreshedAt: Date
 
@@ -51,6 +54,8 @@ struct RefreshFailure: Error, Hashable, Sendable {
 
     var message: String
     var kind: Kind
+    /// The provider refused the sign-in itself, so only signing in again brings the account back.
+    var needsSignIn = false
 }
 
 extension RefreshFailure {
@@ -60,6 +65,7 @@ extension RefreshFailure {
         case is URLError, ProviderError.connectionFailed, ProviderError.unreachable: .unreachable
         default: .refused
         }
-        self.init(message: error.localizedDescription, kind: kind)
+        let needsSignIn = if case ProviderError.signInExpired = error { true } else { false }
+        self.init(message: error.localizedDescription, kind: kind, needsSignIn: needsSignIn)
     }
 }

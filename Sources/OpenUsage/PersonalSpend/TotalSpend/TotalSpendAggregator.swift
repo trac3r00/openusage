@@ -23,14 +23,15 @@ struct TotalSpendAccount: Sendable {
 /// - Codex reports tokens too. When a local estimate exists for the period it wins and the reported
 ///   figure is dropped, because both count the same requests and adding them would double count.
 enum TotalSpendAggregator {
-    static let localLogKinds: Set<ProviderKind> = [.claude, .codex, .grok, .opencodeGo]
+    static let localLogKinds: Set<ProviderKind> = [.claude, .codex, .grok, .opencodeGo, .antigravity]
 
     static func total(
         for period: TotalSpendPeriod,
         accounts: [TotalSpendAccount],
         localScans: [ProviderKind: LogUsageScan],
         now: Date,
-        calendar: Calendar = .current
+        calendar: Calendar = .current,
+        pricing: ModelPricing = .empty
     ) -> TotalSpend {
         var kinds: [ProviderKind] = []
         for account in accounts where !kinds.contains(account.kind) { kinds.append(account.kind) }
@@ -58,7 +59,7 @@ enum TotalSpendAggregator {
                     ? breakdowns[ReportedSpendBreakdowns.key(for: period, part: ReportedSpendBreakdowns.claudeCode)] : nil
                 let spenders = breakdowns[ReportedSpendBreakdowns.key(for: period, part: ReportedSpendBreakdowns.apiKeys)]
                 return reportedSlice(kind: kind, breakdowns: [breakdown], excluding: excluded, spenders: spenders,
-                                     dropsClaudeCodeSpender: excluded != nil)
+                                     dropsClaudeCodeSpender: excluded != nil, pricing: pricing)
                     .map { $0.identified(account.id, label: named ? account.label : nil) }
             }
         }
@@ -96,10 +97,12 @@ enum TotalSpendAggregator {
 
     static func reportedSlice(
         kind: ProviderKind, breakdowns: [UsageBreakdown], excluding excluded: UsageBreakdown? = nil,
-        spenders: UsageBreakdown? = nil, dropsClaudeCodeSpender: Bool = false
+        spenders: UsageBreakdown? = nil, dropsClaudeCodeSpender: Bool = false,
+        pricing: ModelPricing = .empty
     ) -> TotalSpendSlice? {
         var dollars = 0.0
         var tokens = 0.0
+        var estimated = false
         var models = ModelMerger()
         for breakdown in breakdowns {
             dollars += amount(breakdown)
@@ -111,12 +114,52 @@ enum TotalSpendAggregator {
             tokens = max(tokens - max(excluded.totals[.tokens] ?? 0, 0), 0)
             models.subtractRanked(excluded)
         }
+        if kind == .cursor, dollars == 0, tokens > 0 {
+            let imputed = Self.imputeCursorModels(models.result, breakdowns: breakdowns, pricing: pricing)
+            if imputed.dollars > 0 {
+                dollars = imputed.dollars
+                estimated = true
+                models = imputed.models
+            }
+        }
         guard dollars > 0 || tokens > 0 else { return nil }
         var keys = ModelMerger()
         if let spenders { keys.addRanked(spenders) }
         let keyResult = keys.result.filter { !(dropsClaudeCodeSpender && $0.name == AnthropicAPIUsageMapper.claudeCodeName) }
-        return TotalSpendSlice(kind: kind, amountUSD: dollars, tokenCount: tokens, estimated: false,
+        return TotalSpendSlice(kind: kind, amountUSD: dollars, tokenCount: tokens, estimated: estimated,
                                models: models.result, spenders: keyResult)
+    }
+
+    private static func imputeCursorModels(
+        _ existing: [TotalSpendModel], breakdowns: [UsageBreakdown], pricing: ModelPricing
+    ) -> (dollars: Double, models: ModelMerger) {
+        let totalTokens = breakdowns.reduce(0) { $0 + max($1.totals[.tokens] ?? 0, 0) }
+        let totalInput = breakdowns.reduce(0) { $0 + max($1.totals[.inputTokens] ?? 0, 0) }
+        let totalCacheRead = breakdowns.reduce(0) { $0 + max($1.totals[.cacheReadTokens] ?? 0, 0) }
+        let totalCacheWrite = breakdowns.reduce(0) { $0 + max($1.totals[.cacheWriteTokens] ?? 0, 0) }
+        let totalOutput = breakdowns.reduce(0) { $0 + max($1.totals[.outputTokens] ?? 0, 0) }
+
+        var remerged = ModelMerger()
+        var totalImputed = 0.0
+        for model in existing {
+            let modelTokens = model.tokens ?? 0
+            let family = pricing.familyName(for: model.name, stripping: ["-fast"])
+            if modelTokens > 0, totalTokens > 0, let rates = pricing.resolve(model: model.name) {
+                let share = modelTokens / totalTokens
+                let breakdownTokens = TokenBreakdown(
+                    input: Int((totalInput * share).rounded()),
+                    cacheWrite5m: Int((totalCacheWrite * share).rounded()),
+                    cacheRead: Int((totalCacheRead * share).rounded()),
+                    output: Int((totalOutput * share).rounded())
+                )
+                let cost = (rates.costDollars(for: breakdownTokens, applyLongContextRates: false) * 100).rounded() / 100
+                totalImputed += cost
+                remerged.add(TotalSpendModel(name: family, dollars: cost, tokens: modelTokens))
+            } else {
+                remerged.add(TotalSpendModel(name: family, dollars: model.dollars, tokens: model.tokens))
+            }
+        }
+        return (totalImputed, remerged)
     }
 
     private static func amount(_ breakdown: UsageBreakdown) -> Double {

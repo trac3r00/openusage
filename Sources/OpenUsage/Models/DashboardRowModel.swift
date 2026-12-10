@@ -52,9 +52,14 @@ extension WidgetData {
         return Self.resetReading(resetsAt, as: resetDisplayMode, now: now)
     }
 
+    /// The other reading of the reset, then about how much it gives back: everything used so far, though
+    /// usage keeps moving until it lands.
     func resetTooltip(now: Date = Date()) -> String? {
-        guard hasData, let resetsAt, !isFreshSessionWindow(now: now), resetsAt.timeIntervalSince(now) > 0 else { return nil }
-        return Self.resetReading(resetsAt, as: resetDisplayMode == .relative ? .absolute : .relative, now: now)
+        guard hasData, let resetsAt, !isFreshSessionWindow(now: now), resetsAt.timeIntervalSince(now) > 0,
+              let reading = Self.resetReading(resetsAt, as: resetDisplayMode == .relative ? .absolute : .relative, now: now)
+        else { return nil }
+        guard isBounded, used.isFinite, used > 0 else { return reading }
+        return "\(reading) · ~\(MetricFormatter.number(used, kind: kind, style: .row, currencyCode: currencyCode)) back"
     }
 
     private static func resetReading(_ resetsAt: Date, as mode: ResetDisplayMode, now: Date) -> String? {

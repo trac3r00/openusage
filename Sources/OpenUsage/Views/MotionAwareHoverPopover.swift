@@ -7,11 +7,13 @@ extension View {
     func motionAwareHoverPopover<PopoverContent: View>(
         isPresented: Binding<Bool>,
         reduceAnimations: Bool,
+        arrowEdge: Edge = .top,
         @ViewBuilder content: @escaping () -> PopoverContent
     ) -> some View {
         modifier(MotionAwareHoverPopoverModifier(
             isPresented: isPresented,
             reduceAnimations: reduceAnimations,
+            arrowEdge: arrowEdge,
             popoverContent: content
         ))
     }
@@ -20,22 +22,25 @@ extension View {
 private struct MotionAwareHoverPopoverModifier<PopoverContent: View>: ViewModifier {
     @Binding var isPresented: Bool
     let reduceAnimations: Bool
+    /// The anchor edge the popover opens from: `.top` opens it above the anchor, `.bottom` below.
+    let arrowEdge: Edge
     @ViewBuilder let popoverContent: () -> PopoverContent
 
     @ViewBuilder
     func body(content: Content) -> some View {
         if reduceAnimations {
             content.background {
-                ReducedMotionPopoverPresenter(isPresented: $isPresented, popoverContent: popoverContent)
+                ReducedMotionPopoverPresenter(isPresented: $isPresented, edge: arrowEdge, popoverContent: popoverContent)
             }
         } else {
-            content.popover(isPresented: $isPresented, arrowEdge: .top, content: popoverContent)
+            content.popover(isPresented: $isPresented, arrowEdge: arrowEdge, content: popoverContent)
         }
     }
 }
 
 private struct ReducedMotionPopoverPresenter<PopoverContent: View>: NSViewRepresentable {
     @Binding var isPresented: Bool
+    let edge: Edge
     @ViewBuilder let popoverContent: () -> PopoverContent
 
     func makeCoordinator() -> ReducedMotionPopoverController {
@@ -53,7 +58,18 @@ private struct ReducedMotionPopoverPresenter<PopoverContent: View>: NSViewRepres
 
     func updateNSView(_ nsView: PopoverAnchorView, context: Context) {
         context.coordinator.isPresented = $isPresented
+        context.coordinator.preferredEdge = Self.rectEdge(edge)
         context.coordinator.update(content: AnyView(popoverContent()), anchor: nsView)
+    }
+
+    /// The anchor view isn't flipped, so `.minY` is its bottom edge.
+    private static func rectEdge(_ edge: Edge) -> NSRectEdge {
+        switch edge {
+        case .top: .maxY
+        case .bottom: .minY
+        case .leading: .minX
+        case .trailing: .maxX
+        }
     }
 
     static func dismantleNSView(_ nsView: PopoverAnchorView, coordinator: ReducedMotionPopoverController) {
@@ -81,6 +97,7 @@ final class ReducedMotionPopoverController: NSObject, NSPopoverDelegate {
     private static let live = NSHashTable<ReducedMotionPopoverController>.weakObjects()
 
     var isPresented: Binding<Bool>
+    var preferredEdge: NSRectEdge = .maxY
     let popover: NSPopover
 
     private let host = NSHostingController(rootView: AnyView(EmptyView()))
@@ -125,7 +142,7 @@ final class ReducedMotionPopoverController: NSObject, NSPopoverDelegate {
             return
         }
         guard anchor.window != nil, !popover.isShown else { return }
-        popover.show(relativeTo: anchor.bounds, of: anchor, preferredEdge: .minY)
+        popover.show(relativeTo: anchor.bounds, of: anchor, preferredEdge: preferredEdge)
     }
 
     func dismissWithoutUpdatingBinding() {

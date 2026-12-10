@@ -128,9 +128,13 @@ final class DashboardRowModelTests: XCTestCase {
         credits.values = [MetricValue(number: 452, kind: .count, label: "credits")]
         XCTAssertNil(credits.meterStyleTooltip)
 
-        XCTAssertEqual(data.resetTooltip(now: now), Formatters.compactClock(data.resetsAt!, now: now), "the reset reads 3d 12h")
+        XCTAssertEqual(
+            data.resetTooltip(now: now), "\(Formatters.compactClock(data.resetsAt!, now: now)) · ~30% back",
+            "the reset reads 3d 12h and gives back what's used"
+        )
         data.resetDisplayMode = .absolute
-        XCTAssertEqual(data.resetTooltip(now: now), "3d 12h")
+        XCTAssertEqual(data.resetTooltip(now: now), "3d 12h · ~30% back")
+        XCTAssertEqual(paced(used: 0).resetTooltip(now: now), Formatters.compactClock(data.resetsAt!, now: now), "nothing used, nothing back")
         data.resetsAt = now.addingTimeInterval(-1)
         XCTAssertNil(data.resetTooltip(now: now), "a due reset reads soon either way")
         var fresh = paced(used: 0, elapsed: 0.1, period: 5 * 3600, title: "Session")

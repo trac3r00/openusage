@@ -83,12 +83,32 @@ private struct MethodChoiceStep: View {
         SheetHeader(
             provider: provider,
             title: "Add \(provider.displayName)",
-            message: "Sign in to your own seat, or add your organization’s billing with a token."
+            message: headerMessage
         )
         ChoiceList(items: provider.authMethods, selection: $selection, choose: { flow.choose($0) }) { method in
-            Text(method == .organizationToken ? "Organization Billing" : "Sign In with GitHub")
+            Text(methodLabel(for: method))
         }
         CancelRow(cancel: cancel)
+    }
+
+    private var headerMessage: String {
+        switch provider {
+        case .mistral:
+            "Sign in with your Mistral account in the browser, or enter an API key."
+        default:
+            "Sign in to your own seat, or add your organization’s billing with a token."
+        }
+    }
+
+    private func methodLabel(for method: ProviderAuthMethod) -> String {
+        switch method {
+        case .organizationToken:
+            "Organization Billing"
+        case .apiKey:
+            "API Key"
+        case .oauth:
+            provider == .copilot ? "Sign In with GitHub" : "Sign In with \(provider.displayName)"
+        }
     }
 }
 

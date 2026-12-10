@@ -39,8 +39,19 @@ CLI_BINARY="$APP_HELPERS/openusage"
 INFO_PLIST="$APP_CONTENTS/Info.plist"
 SIGN_ENTITLEMENTS="$ROOT_DIR/script/OpenUsage.local.entitlements.plist"
 
-# Stop only the dev build staged here, never an installed OpenUsage with the same executable name.
+# Launch from /Applications so the user's running instance is always up to date with the dev build.
+INSTALL_BUNDLE="/Applications/$APP_DISPLAY.app"
+
+# Stop any running dev build (under /Applications or dist/).
+pkill -f "^$INSTALL_BUNDLE/Contents/MacOS/$TARGET_NAME" >/dev/null 2>&1 || true
 pkill -f "^$APP_BINARY" >/dev/null 2>&1 || true
+for pid in $(pgrep -x "$TARGET_NAME" 2>/dev/null || true); do
+  running="$(ps -o comm= -p "$pid" 2>/dev/null || true)"
+  running="${running%/Contents/MacOS/$TARGET_NAME}"
+  if [ "$(/usr/libexec/PlistBuddy -c "Print :CFBundleIdentifier" "$running/Contents/Info.plist" 2>/dev/null || true)" = "$BUNDLE_ID" ]; then
+    kill "$pid" >/dev/null 2>&1 || true
+  fi
+done
 
 echo "==> swift build ($CONFIG)"
 swift build -c "$CONFIG"
@@ -180,23 +191,26 @@ else
 fi
 
 launch_app() {
-  /usr/bin/open -n "$APP_BUNDLE"
+  rm -rf "$INSTALL_BUNDLE"
+  cp -R "$APP_BUNDLE" "$INSTALL_BUNDLE"
+  /usr/bin/open -n "$INSTALL_BUNDLE"
 }
 
 # Every build with this bundle id shares one single-instance lock, so the copy launched here hands off
 # to one already running from another folder and quits.
 confirm_launch() {
   sleep 1
+  pgrep -f "^$INSTALL_BUNDLE/Contents/MacOS/$TARGET_NAME" >/dev/null && return
   pgrep -f "^$APP_BINARY" >/dev/null && return
   for pid in $(pgrep -x "$TARGET_NAME"); do
     running="$(ps -o comm= -p "$pid")"
     running="${running%/Contents/MacOS/$TARGET_NAME}"
     if [ "$(/usr/libexec/PlistBuddy -c "Print :CFBundleIdentifier" "$running/Contents/Info.plist" 2>/dev/null)" = "$BUNDLE_ID" ]; then
-      echo "error: dist/$APP_DISPLAY.app quit because another $BUNDLE_ID build is running: $running" >&2
+      echo "error: $INSTALL_BUNDLE quit because another $BUNDLE_ID build is running: $running" >&2
       exit 1
     fi
   done
-  echo "error: dist/$APP_DISPLAY.app is not running" >&2
+  echo "error: $INSTALL_BUNDLE is not running" >&2
   exit 1
 }
 

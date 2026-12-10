@@ -22,9 +22,10 @@ struct AccountDetailView: View {
                     infoRow(icon: CLIProxyHub.markID, "Managed by \(host)")
                 } else {
                     if let problem = dataStore.problem(for: providerID) {
-                        ProblemCard(message: problem)
-                        if container.accounts.account(cardID: providerID)?.authMethod == .oauth {
+                        ProblemCard(message: problem, needsSignIn: dataStore.needsSignIn(providerID))
+                        if canSignInAgain {
                             signInAgainRow
+                                .cardSurface()
                         }
                     }
                     metricsCard
@@ -32,6 +33,9 @@ struct AccountDetailView: View {
                         infoRow(icon: provider.icon, "Signed in at \(domain)")
                     }
                     VStack(spacing: 0) {
+                        if canSignInAgain, dataStore.problem(for: providerID) == nil {
+                            signInAgainRow
+                        }
                         if let field = container.accounts.account(cardID: providerID).flatMap(Self.replacedField) {
                             ReplaceKeyRow(field: field) { try await container.replaceKey($0, for: providerID) }
                         }
@@ -110,6 +114,7 @@ struct AccountDetailView: View {
         switch account.authMethod {
         case .apiKey: "API Key"
         case .organizationToken: "Token"
+        case .oauth where account.kind == .mistral: "API Key"
         case .oauth: nil
         }
     }
@@ -130,10 +135,14 @@ struct AccountDetailView: View {
         .cardSurface()
     }
 
+    /// A browser sign-in can be done again in place at any time, so the account keeps its place and settings.
+    private var canSignInAgain: Bool {
+        container.accounts.account(cardID: providerID)?.authMethod == .oauth
+    }
+
     private var signInAgainRow: some View {
         Button {
-            popover.signingInAgainProviderID = providerID
-            popover.isAddingAccount = true
+            popover.signInAgain(providerID)
         } label: {
             Text("Sign In Again…")
                 .foregroundStyle(.tint)
@@ -143,7 +152,6 @@ struct AccountDetailView: View {
                 .contentShape(Rectangle())
         }
         .buttonStyle(.plain)
-        .cardSurface()
     }
 
     private func removeAccountRow(_ provider: Provider) -> some View {
@@ -183,13 +191,14 @@ struct AccountDetailView: View {
 /// Why an account or a hub needs the user, at the top of its page.
 struct ProblemCard: View {
     let message: String
+    var needsSignIn = false
 
     var body: some View {
         Label {
             Text(message)
                 .fixedSize(horizontal: false, vertical: true)
         } icon: {
-            Image(systemName: "exclamationmark.triangle.fill")
+            Image(systemName: needsSignIn ? AccountStatus.signInExpiredSymbol : "exclamationmark.triangle.fill")
                 .foregroundStyle(Theme.notice)
         }
         .font(.system(size: 13))

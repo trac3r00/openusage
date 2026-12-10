@@ -301,6 +301,7 @@ final class LimitsEnvelopeTests: XCTestCase {
             "opencode": ["session", "weekly", "monthly"],
             "openrouter": ["balance", "keyLimit"],
             "anthropic-api": [],
+            "mistral": ["vibe", "api"],
             "zai": ["session", "weekly", "webSearches", "rateLimitResets"]
         ]
 

@@ -29,13 +29,15 @@ extension AccountProviderRuntime {
     /// Reads the login's reset grants, at most once an hour in the secondary-reads slot. Claude Code itself
     /// only asks occasionally, and sending the reset-grants request on every refresh brought sustained 429s
     /// on the usage endpoint. A failure here only costs the row, never the bars.
-    func readClaudeResetGrants(_ session: ClaudeSession, accessToken: String) async {
+    func readClaudeResetGrants(_ session: ClaudeSession, tokens: OAuthTokens) async {
         let now = self.now()
         let previous = session.resetGrants.check
         let epoch = session.resetGrants.claimEpoch
         do {
             let client = ClaudeUsageClient(httpClient: http)
-            let response = try await session.send(at: now) { try await client.fetchResetGrants(accessToken: accessToken) }
+            let response = try await authorizedRead(.oauth(tokens), grant: ClaudeLogin.refresh) { tokens in
+                try await session.send(at: now) { try await client.fetchResetGrants(accessToken: tokens.accessToken) }
+            }.response
             let status = try ClaudeUsageMapper.mapResetGrantStatus(response)
             if session.resetGrants.claimEpoch == epoch {
                 session.resetGrants.check = ClaudeResetGrantsCheck(checkedAt: now, status: status)
@@ -53,7 +55,8 @@ extension AccountProviderRuntime {
     func claimClaudeResetGrant(redeemRequestID: String) async -> ResetClaimOutcome {
         let tag = LogTag.plugin("claude")
         let cardID = account.cardID
-        guard let session = claude.session, let grantID = session.resetGrants.check?.status?.claimableGrantID else {
+        let now = self.now()
+        guard let session = claude.session, let grantID = session.resetGrants.check?.status?.claimableGrantID(now: now) else {
             AppLog.warn(tag, "\(cardID) reset claim: no claimable grant in the last reset-grants check")
             return .noCredit
         }
@@ -79,13 +82,16 @@ extension AccountProviderRuntime {
         }
 
         let response: HTTPResponse
+        let renewed: Bool
         do {
-            response = try await authorizedRead(.oauth(tokens), grant: ClaudeLogin.refresh) { tokens in
+            let read = try await authorizedRead(.oauth(tokens), grant: ClaudeLogin.refresh) { tokens in
                 try await ClaudeUsageClient(httpClient: http).claimResetGrant(
                     accessToken: tokens.accessToken, organizationUUID: organizationUUID,
                     grantID: grantID, requestID: requestID
                 )
-            }.response
+            }
+            response = read.response
+            renewed = read.tokens.accessToken != tokens.accessToken
         } catch {
             AppLog.error(tag, "\(cardID) reset claim: request failed: \(error.localizedDescription)")
             session.resetGrants.unsettledClaim = (grantID, requestID)
@@ -98,7 +104,9 @@ extension AccountProviderRuntime {
         } else if succeeded || response.statusCode >= 500 {
             session.resetGrants.unsettledClaim = (grantID, requestID)
         }
-        let outcome = ClaudeUsageMapper.resetClaimOutcome(from: response)
+        var outcome = ClaudeUsageMapper.resetClaimOutcome(from: response)
+        // Refused again by a token renewed just now: the sign-in is current, so signing in again can't help.
+        if outcome == .failed(.signInExpired), renewed { outcome = .failed(.notPermitted) }
         if outcome == .success {
             AppLog.info(tag, "\(cardID) reset claim: claimed (HTTP \(response.statusCode))")
         } else {

@@ -9,6 +9,7 @@ import SwiftUI
 struct RateLimitResetsDetail: View {
     let count: Int
     let expiries: [Date]
+    var credits: [ResetCredit] = []
     var showsActions = false
     var onHoverChange: (Bool) -> Void
     var onPinChange: ((Bool) -> Void)?
@@ -17,6 +18,10 @@ struct RateLimitResetsDetail: View {
     /// Resets listed per window instead of on one timeline; only each window's earliest can be used.
     var windowResets: [ZAIReset] = []
     var claimWindowReset: ((_ reset: ZAIReset, _ requestID: String) async -> ResetClaimOutcome)?
+    /// The account's limits, so a hovered reset can say about how much it gives back.
+    var limitLines: [MetricLine] = []
+    /// The hovered reset's limits, so their bars can show where it would leave them; nil when none is.
+    var onPreview: (ResetPreview.Scope?) -> Void = { _ in }
 
     @State private var claimedCounts: [Date: Int] = [:]
     @State private var expiriesVersion = 0
@@ -34,10 +39,29 @@ struct RateLimitResetsDetail: View {
     private var claimInProgress: Bool { confirming != nil || claiming != nil }
 
     private var content: Content {
-        Self.content(
-            count: count - claimedCounts.values.reduce(0, +),
+        let remainingCount = count - claimedCounts.values.reduce(0, +)
+        if !credits.isEmpty {
+            let entries = Self.content(credits: visibleCredits)
+            if entries == .empty, remainingCount > 0 { return .unknownExpiries(count: remainingCount) }
+            return entries
+        }
+        return Self.content(
+            count: remainingCount,
             expiries: Self.visibleExpiries(expiries, claimed: claimedCounts)
         )
+    }
+
+    private var visibleCredits: [ResetCredit] {
+        var remaining = claimedCounts
+        return credits.filter { credit in
+            guard let left = remaining[credit.expiresAt], left > 0 else { return true }
+            remaining[credit.expiresAt] = left - 1
+            return false
+        }
+    }
+
+    private var creditSections: [CreditSection] {
+        Self.sections(credits: visibleCredits)
     }
 
     private var windows: [Window] {
@@ -60,6 +84,18 @@ struct RateLimitResetsDetail: View {
                             .font(.system(size: 11, weight: .semibold))
                             .foregroundStyle(.secondary)
                         timeline(window.entries)
+                    }
+                }
+            } else if !creditSections.isEmpty {
+                if let claiming, !creditSections.contains(where: { $0.entries.contains { $0.key == claiming } }) {
+                    claimingRow().transition(.opacity)
+                }
+                ForEach(creditSections, id: \.title) { section in
+                    VStack(alignment: .leading, spacing: 2) {
+                        Text(section.title)
+                            .font(.system(size: 11, weight: .semibold))
+                            .foregroundStyle(.secondary)
+                        timeline(section.entries)
                     }
                 }
             } else if let claiming, !content.entries.contains(where: { $0.key == claiming }) {
@@ -87,6 +123,7 @@ struct RateLimitResetsDetail: View {
             case .ended: onHoverChange(false)
             }
         }
+        .onDisappear { onPreview(nil) }
         .onChange(of: expiries) { _, newValue in
             expiriesVersion += 1
             claimedCounts = [:]
@@ -205,21 +242,44 @@ struct RateLimitResetsDetail: View {
 
     private func row(_ entry: Entry) -> some View {
         HStack(spacing: 8) {
-            Text(entry.time)
-                .font(.callout)
-                .foregroundStyle(.primary)
-                .lineLimit(1)
+            VStack(alignment: .leading, spacing: 1) {
+                Text(entry.time)
+                    .font(.callout)
+                    .foregroundStyle(.primary)
+                    .lineLimit(1)
+                if let subtitle = subtitle(entry) {
+                    Text(subtitle)
+                        .font(.system(size: 10))
+                        .foregroundStyle(.secondary)
+                        .lineLimit(1)
+                }
+            }
             Spacer(minLength: 8)
             trailing(entry)
         }
         .frame(height: nodeHeight)
         .contentShape(Rectangle())
         .onHover { inside in
-            if inside { hovered = entry.key }
-            else if hovered == entry.key { hovered = nil }
+            if inside {
+                hovered = entry.key
+                onPreview(previewScope(entry))
+            } else if hovered == entry.key {
+                hovered = nil
+                onPreview(nil)
+            }
         }
         .accessibilityElement(children: .combine)
         .accessibilityLabel(entry.accessibilityLabel)
+    }
+
+    /// The windows a reset refills; while it's hovered, about how much of each it gives back.
+    private func subtitle(_ entry: Entry) -> String? {
+        guard hovered == entry.key else { return entry.windowTitle }
+        return ResetRestoreEstimate.summary(scope: previewScope(entry), lines: limitLines) ?? entry.windowTitle
+    }
+
+    private func previewScope(_ entry: Entry) -> ResetPreview.Scope {
+        entry.key.reset.map { .windows([$0.window.title]) } ?? ResetPreview.scope(windowTitle: entry.windowTitle)
     }
 
     @ViewBuilder
@@ -304,7 +364,8 @@ struct RateLimitResetsDetail: View {
     private static let flowAnimation: Animation = .snappy(duration: 0.25)
 
     private func canUse(_ entry: Entry) -> Bool {
-        entry.key.reset == nil ? claim != nil : claimWindowReset != nil && entry.id == 0
+        guard entry.isClaimable else { return false }
+        return entry.key.reset == nil ? claim != nil : claimWindowReset != nil && entry.id == 0
     }
 
     private func beginConfirm(_ entry: Entry) {

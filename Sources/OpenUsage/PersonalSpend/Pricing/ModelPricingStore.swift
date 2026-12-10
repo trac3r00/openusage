@@ -67,6 +67,13 @@ actor ModelPricingStore {
         return try? Data(contentsOf: url)
     }
 
+    static func bundled() -> ModelPricing {
+        let supplement = bundledResourceData("pricing_supplement").flatMap { try? PricingSupplement.decode(from: $0) } ?? PricingSupplement()
+        let primary = bundledResourceData("pricing_litellm_snapshot").flatMap { try? PricingCatalogCodecs.catalogFromCompact($0) } ?? PricingCatalog()
+        let secondary = bundledResourceData("pricing_models_dev_snapshot").flatMap { try? PricingCatalogCodecs.catalogFromCompact($0) } ?? PricingCatalog()
+        return ModelPricing(supplement: supplement, primary: primary, secondary: secondary)
+    }
+
     /// The pricing snapshot to use for a scan/parse pass. Kicks a background refresh when any
     /// source is due; the refreshed data is picked up by the next call.
     func current() -> ModelPricing {

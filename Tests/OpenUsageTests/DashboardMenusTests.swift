@@ -86,4 +86,13 @@ final class DashboardMenusTests: XCTestCase {
         let message = "Couldn't refresh. Check your connection."
         XCTAssertEqual(DashboardMenus.account(account, status: message), [[DashboardMenuItem(title: message)]] + menu)
     }
+
+    func testABrowserSignInCanBeDoneAgainFromTheAccountMenu() {
+        XCTAssertEqual(commands(DashboardMenus.account(account, status: nil, canSignInAgain: true)).first, [
+            .refresh(["claude@1"]), .rename("claude@1"), .editAccount("claude@1"), .signInAgain("claude@1")
+        ])
+        XCTAssertEqual(
+            DashboardMenus.account(account, status: nil, canSignInAgain: true).first?.last?.title, "Sign In Again…"
+        )
+    }
 }

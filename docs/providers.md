@@ -15,7 +15,7 @@ How each provider signs in and what its card shows.
 | Claude | Browser (claude.ai OAuth) | Session, Weekly, Sonnet, Fable, Extra Usage, Rate Limit Resets |
 | ChatGPT | Browser (OpenAI OAuth), with a device-code fallback | Session, Weekly, Spark, Spark Weekly, Extra Usage, Credit Limit, Rate Limit Resets, Today, Yesterday, Last 30 Days |
 | Cursor | Browser (cursor.com) | Total Usage, Cursor Models, Other Models, Extra Usage, Grok Bot, Requests, Credits, Today, Yesterday, Last 30 Days |
-| Antigravity | Browser (Google OAuth) | Gemini 5h, Gemini, Argon, Claude 5h, Claude |
+| Antigravity | Browser (Google OAuth) | Gemini 5h, Gemini Weekly, Argon Weekly, Claude 5h, Claude Weekly |
 | Copilot | Device code (GitHub or GHE.com) | Credits, Extra Usage, Chat, Completions |
 | Copilot organization | Organization and token | Org Credits, Org Spend |
 | Devin | Browser (Windsurf), then a pasted token | Daily, Weekly, Extra Usage |
@@ -25,6 +25,7 @@ How each provider signs in and what its card shows.
 | OpenCode | API key | Session, Weekly, Monthly |
 | OpenRouter | Management API key, or a standard API key | Balance, Today, Yesterday, This Week, This Month, Prior 30 Days, Key Limit, Budget, Free Requests |
 | Anthropic API | Admin API key | Today, Yesterday, This Week, This Month, Last 30 Days |
+| Mistral | Browser (console.mistral.ai) or API key | Vibe, API, Extra Usage |
 | Z.ai | API key | Session, Weekly, Web Searches, Rate Limit Resets |
 
 ## What you grant
@@ -43,6 +44,7 @@ did. The token is stored in the app's Keychain.
 | Devin | `openid profile email` | OpenUsage trades the token for the account's API key, the same key Windsurf's editor plugins use. |
 | Grok | `openid email offline_access grok-cli:access` | OpenUsage doesn't ask for `api:access`, which would let the token run Grok models. |
 | Muse Code | none | Meta's device sign-in takes no scopes. The usage read also returns the account's Model API key, which OpenUsage never reads or stores. |
+| Mistral | none | Mistral's browser sign-in exchanges a PKCE challenge for an API key scoped to your workspace. |
 
 A narrower grant applies the next time you add an account. To get it for an existing account, remove
 the account and add it again. Claude is the exception: a refreshed Claude token carries only
@@ -60,8 +62,10 @@ resets popover says so, and you can spend the reset in Claude Code instead.
 - Extra Usage shows spend against the monthly limit, or the amount spent when there is no limit, in
   the account's billing currency. It hides while extra usage is off. On an Enterprise plan, where
   this is the whole monthly bill, the row reads Spend.
-- **Limit Resets** counts the account's rate-limit resets. Click the count to see when each expires.
-  Choose **Use**, then **Reset**, to spend one.
+- **Limit Resets** counts the account's rate-limit resets. Click the count to see when each expires,
+  with Weekly resets and Fable resets listed apart. A Fable reset gives back only Fable use (the
+  `seven_day_overage_included` window Anthropic reports). Only the reset Anthropic offers next can be
+  used. Choose **Use**, then **Reset**, to spend it.
 
 ## ChatGPT
 
@@ -210,6 +214,16 @@ admin key.
 - Anthropic has no API for an organization's remaining credit balance, so the card can't show it.
   Check it in the Claude Console.
 
+## Mistral
+
+- Sign in through console.mistral.ai in your browser, or paste an API key from
+  [console.mistral.ai/api-keys](https://console.mistral.ai/api-keys).
+- The card shows the monthly **Vibe** and **API** quotas and the plan (Free, Pro, Student, Team, or
+  Enterprise).
+- Extra Usage shows **Enabled** while pay-as-you-go is on for Vibe or the API, and hides while it is
+  off.
+- The right-click menu adds **Usage Dashboard** and **API Keys** links.
+
 ## Z.ai
 
 - Paste an API key from the [Z.ai key list](https://z.ai/manage-apikey/apikey-list).
@@ -224,7 +238,8 @@ admin key.
 A warning icon next to an account means the last refresh failed, or the provider has no usage to
 report. The account's right-click menu starts with the reason.
 
-- **Sign-in expired.** Use **Sign In Again…** on the account's page.
+- **Sign-in expired.** The account shows a person icon instead of the warning. Click it, or use
+  **Sign In Again…** on the account's page or in its right-click menu.
 - **Rejected the API key.** Use **Replace API Key…** on the account's page.
 - **Rate limited** and HTTP errors clear on a later refresh. See [Refreshing](refreshing.md).
 - Accounts from a CLIProxyAPI hub have their own messages. See

@@ -10,6 +10,8 @@ struct LevelIndicator: View {
     let fill: Double
     let severity: WidgetData.MeterSeverity
     var paceMark: Double?
+    /// Where a hovered reset would leave the bar. The bar moves there and the span it crosses is marked.
+    var previewFill: Double?
 
     @Environment(\.drawsLevelsAsShapes) private var drawsAsShapes
 
@@ -19,7 +21,10 @@ struct LevelIndicator: View {
     var body: some View {
         level
             .overlay {
-                if let paceMark {
+                if let previewFill { clearedSpan(to: previewFill) }
+            }
+            .overlay {
+                if let paceMark, previewFill == nil {
                     Capsule()
                         .fill(Theme.paceMark)
                         .frame(width: 2, height: 12)
@@ -35,22 +40,36 @@ struct LevelIndicator: View {
         if drawsAsShapes {
             shapes
         } else {
-            ProgressView(value: min(max(fill, 0), 1))
+            ProgressView(value: min(max(previewFill ?? fill, 0), 1))
                 .progressViewStyle(.linear)
                 .tint(Theme.severityColor(severity))
                 .accessibilityHidden(true)
         }
     }
 
+    /// The span between today's level and the reset's, outlined over the bar.
+    private func clearedSpan(to target: Double) -> some View {
+        let (low, high) = (min(max(min(fill, target), 0), 1), min(max(max(fill, target), 0), 1))
+        return GeometryReader { proxy in
+            Self.shape
+                .fill(Theme.severityColor(severity).opacity(0.22))
+                .overlay { Self.shape.strokeBorder(Theme.severityColor(severity).opacity(0.7), style: StrokeStyle(lineWidth: 1, dash: [2, 2])) }
+                .frame(width: max(Self.shortestFill, proxy.size.width * (high - low)))
+                .offset(x: proxy.size.width * low)
+        }
+        .opacity(high > low ? 1 : 0)
+        .accessibilityHidden(true)
+    }
+
     private var shapes: some View {
         Self.shape
             .fill(Theme.meterTrack)
             .overlay(alignment: .leading) {
-                if fill > 0 {
+                if (previewFill ?? fill) > 0 {
                     GeometryReader { proxy in
                         Self.shape
                             .fill(Theme.severityColor(severity))
-                            .frame(width: max(Self.shortestFill, (proxy.size.width * min(fill, 1)).rounded()))
+                            .frame(width: max(Self.shortestFill, (proxy.size.width * min(previewFill ?? fill, 1)).rounded()))
                     }
                 }
             }

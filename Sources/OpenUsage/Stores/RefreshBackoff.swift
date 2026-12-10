@@ -5,6 +5,7 @@ struct RefreshBackoff: Equatable {
     var retryAt: Date
     var providerAsked: Bool
     var message: String
+    var needsSignIn = false
 
     func holds(at now: Date, forced: Bool) -> Bool {
         now < retryAt && (providerAsked || !forced)
@@ -16,7 +17,10 @@ struct RefreshBackoff: Equatable {
         case .unreachable:
             return RefreshBackoff(failures: failures, retryAt: now + RefreshSetting.failureBackoffBase, providerAsked: false, message: failure.message)
         case .refused:
-            return RefreshBackoff(failures: failures + 1, retryAt: now + delay(failures: failures + 1), providerAsked: false, message: failure.message)
+            return RefreshBackoff(
+                failures: failures + 1, retryAt: now + delay(failures: failures + 1), providerAsked: false,
+                message: failure.message, needsSignIn: failure.needsSignIn
+            )
         case .rateLimited(let retryAfter):
             let wait = retryAfter ?? delay(failures: failures + 1)
             return RefreshBackoff(failures: failures + 1, retryAt: now + wait, providerAsked: true, message: failure.message)

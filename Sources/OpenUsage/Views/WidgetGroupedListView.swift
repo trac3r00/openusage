@@ -8,6 +8,7 @@ struct WidgetGroupedListView: View {
     @Environment(AccountRenameStore.self) private var renaming
     @Environment(PopoverState.self) private var popover
     @Environment(\.colorScheme) private var colorScheme
+    @Environment(\.reduceAnimations) private var reduceAnimations
     let reorderSpaceName: String
     @Binding var reorderLift: ReorderLift?
 
@@ -15,6 +16,7 @@ struct WidgetGroupedListView: View {
     @State private var activeMetricID: String?
     @State private var activeAccountID: String?
     @State private var activeFamilyID: String?
+    @State private var resetPreview: ResetPreview?
 
     var body: some View {
         let families = liveFamilies()
@@ -46,8 +48,14 @@ struct WidgetGroupedListView: View {
             refreshing: dataStore.refreshingProviderIDs.contains(accountID),
             notice: dataStore.notice(for: accountID),
             staleness: dataStore.stalenessHint(for: accountID),
-            onFix: { popover.openAccounts(accountID) }
+            onFix: { popover.openAccounts(accountID) },
+            needsSignIn: dataStore.needsSignIn(accountID),
+            onSignInAgain: { popover.signInAgain(accountID) }
         )
+    }
+
+    private func canSignInAgain(_ account: DashboardAccount) -> Bool {
+        account.provider.hubHost == nil && container.accounts.account(cardID: account.id)?.authMethod == .oauth
     }
 
     private func section(_ family: DashboardFamily) -> some View {
@@ -69,7 +77,9 @@ struct WidgetGroupedListView: View {
         }
         .contextMenu {
             DashboardMenu(
-                sections: DashboardMenus.account(account, status: accountStatus.notice ?? accountStatus.staleness),
+                sections: DashboardMenus.account(
+                    account, status: accountStatus.notice ?? accountStatus.staleness, canSignInAgain: canSignInAgain(account)
+                ),
                 perform: perform
             )
         }
@@ -86,6 +96,12 @@ struct WidgetGroupedListView: View {
                 breakdown: dataStore.usageBreakdown(for: line.descriptor),
                 accountStatus: status,
                 snapshotDate: dataStore.snapshots[account.id]?.refreshedAt,
+                accountLines: dataStore.snapshots[account.id]?.lines ?? [],
+                resetPreview: resetPreview?.accountID == account.id ? resetPreview : nil,
+                onResetPreview: { preview in
+                    guard preview != resetPreview else { return }
+                    withAnimation(reduceAnimations ? nil : Motion.spring) { resetPreview = preview }
+                },
                 onToggleMeterStyle: { dataStore.meterStyle.toggle() },
                 onToggleResetDisplay: { dataStore.resetDisplayMode.toggle() }
             )
@@ -95,7 +111,7 @@ struct WidgetGroupedListView: View {
             .contextMenu {
                 DashboardMenu(
                     sections: [[DashboardMenus.pin(line.id, pinned: layout.isMetricPinned(line.id))]]
-                        + DashboardMenus.account(account, status: status.notice ?? status.staleness),
+                        + DashboardMenus.account(account, status: status.notice ?? status.staleness, canSignInAgain: canSignInAgain(account)),
                     perform: perform
                 )
             }
@@ -119,6 +135,8 @@ struct WidgetGroupedListView: View {
             shareScreenshot(accountIDs)
         case .setPinned(let metricID, let pinned):
             layout.setMetric(metricID, pinned: pinned)
+        case .signInAgain(let accountID):
+            popover.signInAgain(accountID)
         }
     }
 

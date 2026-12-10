@@ -89,6 +89,7 @@ final class RefreshBackoffTests: XCTestCase {
             await assertNextAttempt(after: TimeInterval(minutes * 60), store: store, runtime: runtime, clock: clock, force: false)
         }
         XCTAssertNotNil(store.errorMessage(for: "test"), "a refused sign-in still raises the warning")
+        XCTAssertTrue(store.needsSignIn("test"), "an expired sign-in is marked so the card can say so")
 
         clock.set(clock.now.addingTimeInterval(1))
         await store.refreshAll(force: true)
@@ -104,6 +105,7 @@ final class RefreshBackoffTests: XCTestCase {
         await store.refreshAll()
         await assertNextAttempt(after: 300, store: store, runtime: runtime, clock: clock, force: false)
         await assertNextAttempt(after: 600, store: store, runtime: runtime, clock: clock, force: false)
+        XCTAssertFalse(store.needsSignIn("test"), "a server error isn't an expired sign-in")
         await assertNextAttempt(after: 1200, store: store, runtime: runtime, clock: clock, force: false)
         XCTAssertNil(store.errorMessage(for: "test"))
         XCTAssertNil(store.backoffs["test"])

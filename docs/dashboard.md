@@ -28,12 +28,16 @@ hidden when no provider has dollars or tokens for any period, or when Total Spen
 
 Where the numbers come from:
 
-- **Claude, ChatGPT, Grok, OpenCode.** This Mac's local logs, priced from public price lists, so
-  they're estimates. The logs belong to the Mac, so each provider gets one slice however many
-  accounts it has, named `This Mac` when it has more than one. A provider counts only once you've
-  added an account for it.
+- **Claude, ChatGPT, Grok, OpenCode, Antigravity.** This Mac's local logs and conversation databases,
+  priced from public price lists, so they're estimates. Claude, ChatGPT, OpenCode, and Antigravity also
+  count use through pi and OmO from their session logs; Claude Agent SDK use counts once, from Claude
+  Code's logs. The logs belong to the Mac, so each provider
+  gets one slice however many accounts it has, named `This Mac` when it has more than one. A provider
+  counts only once you've added an account for it.
 - **Cursor, OpenRouter, Ollama, Anthropic API.** What each account's provider reported, one slice
-  per account. ChatGPT's reported tokens are used only when there are no local logs for the period.
+  per account. When Cursor reports tokens with $0 in on-demand charges, its slice estimates cost from
+  the reported models and token buckets. ChatGPT's reported tokens are used only when there are no
+  local logs for the period.
 - When Claude's local logs count a period, an Anthropic API slice leaves out its Claude Code use, so
   Claude Code billed to the organization is counted once, under Claude.
 - Hover an Anthropic API slice to also see its **Top API Keys**: where the money went, by key name.
@@ -104,13 +108,23 @@ A limit row shows its label, a bar, its amount, and the time until it resets.
 
 Claude, ChatGPT, and Z.ai accounts show a **Limit Resets** row while they have rate-limit resets
 available. Hover over the count to see the expiry dates, or click it to keep them open. To spend a
-reset, choose **Use**, then **Reset**. Z.ai lists its Session and Weekly resets apart, and only the
-earliest of each can be used.
+reset, choose **Use**, then **Reset**. Claude lists its Weekly resets and its Fable resets apart, and
+only the reset Anthropic offers next can be used. After a relaunch the list keeps its sections, but
+Use waits for Claude's next reset read, within a few minutes. Z.ai lists its Session and Weekly resets apart, and
+only the earliest of each can be used.
+
+Hover a reset to see about how much it gives back: its row reads like `~40% Weekly · ~80% Fable back`,
+and the bars it would move slide to where it would leave them, each reading the percentage it would show
+once the reset lands. A Claude Weekly reset empties Weekly
+and Fable. A Fable reset empties Fable and gives back only Fable's part of Weekly, counted as half of
+Weekly at most, since Fable can use up to half of the weekly limit; it also refills a five-hour Session
+on plans that still have one. Hover a row's reset time to see that row's own reset the same way.
 
 ### Account status
 
 - A spinner after an account's name means it's refreshing.
 - A warning means its last refresh failed, or the provider has no usage to report for it.
+- A person with an exclamation mark means its sign-in expired. Click it to sign in again.
 - A clock means its values are more than two refresh cycles old.
 
 Hover over the warning or the clock, or right-click the account, to see why.

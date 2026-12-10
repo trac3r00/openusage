@@ -38,8 +38,9 @@ struct TotalSpendSection: View {
             .sorted { (order[$0.cardID] ?? .max) < (order[$1.cardID] ?? .max) }
             .map { TotalSpendAccount(id: $0.cardID, kind: $0.kind, label: $0.label, snapshot: dataStore.snapshots[$0.cardID]) }
         let scans = container.localSpend.scans
+        let pricing = container.localSpend.pricing
         return Dictionary(uniqueKeysWithValues: TotalSpendPeriod.allCases.map {
-            ($0, TotalSpendAggregator.total(for: $0, accounts: accounts, localScans: scans, now: now))
+            ($0, TotalSpendAggregator.total(for: $0, accounts: accounts, localScans: scans, now: now, pricing: pricing))
         })
     }
 

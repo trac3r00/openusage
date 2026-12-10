@@ -182,4 +182,44 @@ final class TotalSpendAggregatorTests: XCTestCase {
         XCTAssertEqual(total.projection(for: .cost).slices.map(\.slice.kind), [.ollama, .cursor])
         XCTAssertTrue(total.projection(for: .tokens).isEmpty)
     }
+
+    func testCursorIncludedUsageImputesCostFromPricingWhenOnDemandSpendIsZero() {
+        var dayTotals = UsageTotals()
+        dayTotals.values[.spend] = 0
+        dayTotals.values[.tokens] = 1_000_000
+        dayTotals.values[.inputTokens] = 500_000
+        dayTotals.values[.outputTokens] = 500_000
+        let cursorDay = UsageDay(totals: dayTotals, byModel: ["claude-opus-5-5-medium": dayTotals])
+        let accounts = [
+            TotalSpendAccount(id: "cursor@1", kind: .cursor, label: "Work",
+                              snapshot: snapshot(id: "cursor@1", kind: .cursor, days: [day(0): cursorDay]))
+        ]
+
+        let total = TotalSpendAggregator.total(
+            for: .today, accounts: accounts, localScans: [:], now: now, calendar: calendar, pricing: TestPricing.bundled
+        )
+
+        XCTAssertEqual(total.slices.count, 1)
+        XCTAssertEqual(total.slices.first?.kind, .cursor)
+        // claude-opus-5-5: $4/M input (0.5M = $2) + $20/M output (0.5M = $10) = $12.00
+        XCTAssertEqual(total.slices.first?.amountUSD ?? 0, 12.0, accuracy: 0.01)
+        XCTAssertEqual(total.slices.first?.estimated, true)
+        XCTAssertEqual(total.slices.first?.models.first?.name, "claude-opus-5-5")
+    }
+
+    func testAntigravityAndOpenCodeLocalScansProduceSlices() {
+        let scans: [ProviderKind: LogUsageScan] = [
+            .antigravity: scan([("2026-07-12", 2_000_000, 6.5, "gemini-4-argon")]),
+            .opencodeGo: scan([("2026-07-12", 1_000_000, 1.4, "glm-5.3")])
+        ]
+        let accounts = [
+            TotalSpendAccount(kind: .antigravity, snapshot: nil),
+            TotalSpendAccount(kind: .opencodeGo, snapshot: nil)
+        ]
+
+        let total = TotalSpendAggregator.total(for: .today, accounts: accounts, localScans: scans, now: now, calendar: calendar)
+
+        XCTAssertEqual(total.slices.map(\.kind), [.antigravity, .opencodeGo])
+        XCTAssertEqual(total.slices.map(\.amountUSD), [6.5, 1.4])
+    }
 }

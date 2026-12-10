@@ -25,10 +25,18 @@ enum CursorUsageEvents {
     /// of its events. Cursor leaves out an empty event list, a zero `chargedCents`, and a zero token kind.
     /// An event without `tokenUsage` counts zero tokens.
     static func parsePage(_ data: Data) -> CursorUsageEventsPage? {
-        guard let object = ProviderParse.jsonObject(data),
-              let total = ProviderParse.number(object["totalUsageEventsCount"]),
-              total >= 0, total.rounded() == total, total < 1e15
-        else { return nil }
+        guard let object = ProviderParse.jsonObject(data) else { return nil }
+        let total: Double
+        if let rawTotal = object["totalUsageEventsCount"] {
+            guard let parsedTotal = ProviderParse.number(rawTotal),
+                  parsedTotal >= 0, parsedTotal.rounded() == parsedTotal, parsedTotal < 1e15
+            else { return nil }
+            total = parsedTotal
+        } else if object.isEmpty {
+            return CursorUsageEventsPage(totalCount: 0, events: [])
+        } else {
+            return nil
+        }
         guard let rawEvents = (object["usageEventsDisplay"] ?? [Any]()) as? [Any] else { return nil }
 
         var events: [CursorUsageEvent] = []

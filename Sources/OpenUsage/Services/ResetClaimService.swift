@@ -1,5 +1,15 @@
 import Foundation
 
+/// One reset the Limit Resets popover lists: when it expires, the limit window it refills when the
+/// provider names one, and whether the provider's next claim will spend it.
+struct ResetCredit: Hashable, Sendable, Codable {
+    var expiresAt: Date
+    var windowTitle: String?
+    var isClaimable: Bool
+    /// The kind of reset the popover lists it under, like "Weekly" or "Fable Only"; nil keeps one timeline.
+    var group: String? = nil
+}
+
 enum ResetClaimOutcome: Equatable, Sendable {
     case success
     case nothingToReset
@@ -60,6 +70,7 @@ struct ResetClaimService {
     let confirmDetail: String?
     let claimReset: (@MainActor (_ expiry: Date, _ redeemRequestID: String) async -> ResetClaimOutcome)?
     let refreshAccount: @MainActor () async -> WidgetDataStore.RefreshOutcome
+    var credits: [ResetCredit] = []
     /// Resets that each refill one window (Z.ai), earliest first, claimed by their exact record.
     var windowResets: [ZAIReset] = []
     var claimWindowReset: (@MainActor (_ reset: ZAIReset, _ requestID: String) async -> ResetClaimOutcome)?

@@ -172,14 +172,29 @@ struct AccountStatus {
     var staleness: String?
     /// Opens the account's page, the same as Fix on Priority.
     var onFix: (() -> Void)?
+    /// The sign-in expired: the glyph says so and signs the account in again.
+    var needsSignIn = false
+    var onSignInAgain: (() -> Void)?
 
     var isShowing: Bool { refreshing || notice != nil || staleness != nil }
+
+    static let signInExpiredSymbol = "person.crop.circle.badge.exclamationmark"
 
     @MainActor @ViewBuilder
     var glyph: some View {
         if refreshing {
             MotionAwareProgressView(controlSize: .mini)
                 .accessibilityLabel("Refreshing")
+        } else if let notice, needsSignIn {
+            Button { onSignInAgain?() } label: {
+                Image(systemName: Self.signInExpiredSymbol)
+                    .font(.system(size: 11, weight: .semibold))
+                    .foregroundStyle(Theme.notice)
+            }
+            .buttonStyle(.plain)
+            .disabled(onSignInAgain == nil)
+            .hoverTooltip(notice)
+            .accessibilityLabel("Sign-in expired. Sign In Again")
         } else if let notice {
             Button { onFix?() } label: {
                 Image(systemName: "exclamationmark.triangle.fill")

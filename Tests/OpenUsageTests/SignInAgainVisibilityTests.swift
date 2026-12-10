@@ -3,18 +3,21 @@ import SwiftUI
 import XCTest
 @testable import OpenUsage
 
-/// An account's page offers Sign In Again only while Priority lists the account under Needs Attention.
+/// A browser-signed-in account's page offers Sign In Again at any time, so reconnecting never means removing
+/// the account and adding it back; an expired sign-in is also marked as one.
 @MainActor
 final class SignInAgainVisibilityTests: QuietWindowTestCase {
-    func testAWorkingAccountsPageHasNoSignInAgain() async throws {
+    func testAWorkingAccountsPageStillOffersSignInAgain() async throws {
         let page = try await hostPage(signInExpired: false)
         XCTAssertEqual(page.needsAttention, [])
-        XCTAssertFalse(page.clickingDownThePageSignsInAgain(), "A working account's page offered Sign In Again.")
+        XCTAssertFalse(page.container.dataStore.needsSignIn(page.id))
+        XCTAssertTrue(page.clickingDownThePageSignsInAgain(), "A working account's page had no way to sign in again.")
     }
 
     func testAnExpiredSignInsPageOffersSignInAgain() async throws {
         let page = try await hostPage(signInExpired: true)
         XCTAssertEqual(page.needsAttention, [ProviderError.signInExpired(.claude).localizedDescription])
+        XCTAssertTrue(page.container.dataStore.needsSignIn(page.id), "the expired sign-in is marked for its icon")
         XCTAssertTrue(page.clickingDownThePageSignsInAgain(), "An account Priority lists under Needs Attention had no Sign In Again.")
     }
 

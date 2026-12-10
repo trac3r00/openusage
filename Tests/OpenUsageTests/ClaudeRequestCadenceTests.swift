@@ -57,6 +57,29 @@ final class ClaudeRequestCadenceTests: XCTestCase {
         XCTAssertEqual(kinds(http), ["profile", "grants"], "a launch served from the cache still reads the plan and grants in the first slot")
     }
 
+    func testARelaunchKeepsEachResetsKindUntilTheFirstGrantsRead() async throws {
+        let clock = TestClock(Self.start)
+        let http = Self.anthropic(grants: {
+            .json(#"""
+            {"cedar_ember":{"eligible":true,"next_grant_id":"w","grants":[
+              {"id":"w","resets_left":1,"ends_at":"2099-01-01T00:00:00Z","clears":["seven_day","seven_day_overage_included"],"type":"weekly"},
+              {"id":"f","resets_left":1,"ends_at":"2099-01-02T00:00:00Z","clears":["seven_day_overage_included"],"type":"full","gives_back_weekly":true}]}}
+            """#)
+        })
+        let first = try makeRuntime(http: http, clock: clock)
+        let read = await first.refreshHourlyReads(of: try await first.refresh().get())
+        let saved = try XCTUnwrap(read)
+        let data = try JSONEncoder().encode(saved)
+
+        let relaunched = try makeRuntime(http: Self.anthropic(), clock: clock)
+        relaunched.restore(try JSONDecoder().decode(ProviderSnapshot.self, from: data))
+        let credits = try XCTUnwrap(relaunched.resetClaimService { .refreshed }).credits
+
+        XCTAssertEqual(credits.map(\.group), ["Weekly", "Fable"], "a relaunch must not fold Fable resets into one list")
+        XCTAssertEqual(credits.map(\.windowTitle), ["Weekly", "Fable"])
+        XCTAssertEqual(credits.map(\.isClaimable), [false, false], "a saved reset waits for a live grants read to be used")
+    }
+
     func testASlotWithNothingDueLeavesTheKeychainAlone() async throws {
         let clock = TestClock(Self.start)
         let vault = StallingVault()

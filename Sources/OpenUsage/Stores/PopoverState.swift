@@ -101,6 +101,12 @@ final class PopoverState {
         }
     }
 
+    /// Signs the account in again in place: it keeps its place, name, and metrics.
+    func signInAgain(_ providerID: String) {
+        signingInAgainProviderID = providerID
+        isAddingAccount = true
+    }
+
     func showDashboard(on tab: DashboardTab) {
         dashboardTab = tab
         withAnimation(Motion.modeSwitch) { screen = .dashboard }

@@ -160,6 +160,73 @@ struct CursorLogin: ProviderLogin {
     }
 }
 
+struct MistralLogin: ProviderLogin {
+    static let signInURL = URL(string: "https://console.mistral.ai/api/vibe/sign-in")!
+    var http: any HTTPClient = URLSessionHTTPClient()
+
+    func login(prompt: @Sendable (LoginPrompt) async -> Void, pastedCode: AsyncStream<String>) async throws -> (label: String, credential: AccountCredential) {
+        let pkce = PKCE.generate()
+        let start = try await LoginHTTP.postJSON(Self.signInURL, fields: [
+            "code_challenge": pkce.challenge,
+            "code_challenge_method": "S256"
+        ], using: http)
+        let process = try LoginHTTP.decode(MistralSignInProcess.self, from: start)
+        guard let signInURL = URL(string: process.signInURL), signInURL.scheme == "https",
+              let pollURL = URL(string: process.pollURL), pollURL.scheme == "https"
+        else {
+            throw LoginError.invalidResponse
+        }
+        await prompt(.browser(signInURL, acceptsPastedCode: false))
+        let exchangeToken: String = try await DeviceCodePoller.poll(interval: 3, expiresIn: 600) { [http] in
+            let response = try await LoginHTTP.get(pollURL, using: http, headers: ["Accept": "application/json"])
+            if response.statusCode == 410 {
+                return .failed("Mistral sign-in expired.")
+            }
+            guard (200..<300).contains(response.statusCode),
+                  let poll = try? JSONDecoder().decode(MistralPollResult.self, from: response.body)
+            else {
+                return .failed("Mistral sign-in failed.")
+            }
+            switch poll.status {
+            case "pending":
+                return .pending
+            case "completed":
+                guard let token = poll.exchangeToken?.trimmingCharacters(in: .whitespacesAndNewlines).nilIfEmpty else {
+                    return .failed("Mistral sign-in completed without an exchange token.")
+                }
+                return .complete(token)
+            case "expired":
+                return .failed("Mistral sign-in expired.")
+            case "denied":
+                return .failed("Mistral sign-in was denied.")
+            case "error":
+                return .failed(poll.message ?? "Mistral sign-in failed.")
+            default:
+                return .failed("Mistral sign-in returned an unknown state.")
+            }
+        }
+        let exchangeURL = Self.signInURL.appendingPathComponent(process.processID).appendingPathComponent("exchange")
+        let exchange = try await LoginHTTP.postJSON(exchangeURL, fields: [
+            "exchange_token": exchangeToken,
+            "code_verifier": pkce.verifier
+        ], using: http)
+        let exchanged = try LoginHTTP.decode(MistralExchangeResult.self, from: exchange)
+        let apiKey = exchanged.apiKey.trimmingCharacters(in: .whitespacesAndNewlines)
+        guard !apiKey.isEmpty else { throw LoginError.invalidResponse }
+
+        let client = MistralUsageClient(http: http)
+        let profile = (try? await client.fetchProfile(token: apiKey)).flatMap { response in
+            (200..<300).contains(response.statusCode) ? MistralUsageMapper.profileLabel(from: response.body) : nil
+        }
+        let label = profile?.label ?? "Mistral Account"
+        var extras: [String: String] = [:]
+        if let identity = profile?.identity {
+            extras[OAuthTokens.identityKey] = identity
+        }
+        return (label, .oauth(OAuthTokens(accessToken: apiKey, extras: extras)))
+    }
+}
+
 struct APIKeyLogin: ProviderLogin {
     let kind: ProviderKind
     var http: any HTTPClient = URLSessionHTTPClient()
@@ -175,6 +242,14 @@ struct APIKeyLogin: ProviderLogin {
             try await runtime.readSnapshot(using: .apiKey(key))
         } catch ProviderError.keyRejected(let message) {
             throw ProviderError.unavailable(message)
+        }
+        if kind == .mistral {
+            if let response = try? await MistralUsageClient(http: http).fetchProfile(token: key),
+               (200..<300).contains(response.statusCode),
+               let label = MistralUsageMapper.profileLabel(from: response.body).label {
+                return (label, .apiKey(key))
+            }
+            return (kind.displayName, .apiKey(key))
         }
         guard kind == .ollama else { return (kind.displayName, .apiKey(key)) }
         let accountBody = await MainActor.run { runtime.planBodyRead.value }
@@ -208,6 +283,7 @@ struct CopilotOrganizationLogin: ProviderLogin {
 enum ProviderLoginCatalog {
     static func login(for kind: ProviderKind, method: ProviderAuthMethod, organization: String, domain: GitHubDomain) -> any ProviderLogin {
         if method == .organizationToken { return CopilotOrganizationLogin(organization: organization) }
+        if case .apiKey = method { return APIKeyLogin(kind: kind) }
         return switch kind {
         case .claude: ClaudeLogin()
         case .codex: CodexLogin()
@@ -217,6 +293,7 @@ enum ProviderLoginCatalog {
         case .devin: DevinLogin()
         case .grok: GrokLogin()
         case .muse: MuseLogin()
+        case .mistral: MistralLogin()
         case .ollama, .opencodeGo, .openrouter, .anthropicAPI, .zai: APIKeyLogin(kind: kind)
         }
     }
@@ -296,4 +373,33 @@ private struct CursorProfile: Decodable {
 private struct GrokIDClaims: Decodable {
     let sub: String?
     let email: String?
+}
+
+private struct MistralSignInProcess: Decodable, Sendable {
+    let processID: String
+    let signInURL: String
+    let pollURL: String
+    enum CodingKeys: String, CodingKey {
+        case processID = "process_id"
+        case signInURL = "sign_in_url"
+        case pollURL = "poll_url"
+    }
+}
+
+private struct MistralPollResult: Decodable, Sendable {
+    let status: String
+    let exchangeToken: String?
+    let message: String?
+    enum CodingKeys: String, CodingKey {
+        case status
+        case exchangeToken = "exchange_token"
+        case message
+    }
+}
+
+private struct MistralExchangeResult: Decodable, Sendable {
+    let apiKey: String
+    enum CodingKeys: String, CodingKey {
+        case apiKey = "api_key"
+    }
 }

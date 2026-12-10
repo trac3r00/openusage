@@ -39,6 +39,95 @@ final class ClaudeResetGrantsTests: XCTestCase {
         ])
     }
 
+    func testAFableOnlyGrantSaysItGivesBackOnlyFableUse() throws {
+        let status = try XCTUnwrap(ClaudeResetGrantStatus.parse([
+            "eligible": true,
+            "grants": [["id": "g", "resets_left": 1, "clears": ["seven_day_overage_included"], "gives_back_weekly": true]],
+            "next_grant_id": "g"
+        ]))
+        XCTAssertEqual(status.confirmDetail(now: now), "Gives back the Fable use on your weekly limit now. This can't be undone.")
+    }
+
+    func testAWeeklyGrantThatAlsoClearsFableIsAWeeklyReset() throws {
+        let status = try XCTUnwrap(ClaudeResetGrantStatus.parse([
+            "eligible": true,
+            "grants": [[
+                "id": "g", "resets_left": 1, "ends_at": "2026-10-01T00:00:00Z",
+                "clears": ["seven_day", "seven_day_fable"]
+            ]],
+            "next_grant_id": "g"
+        ]))
+        XCTAssertEqual(status.confirmDetail(now: now), "Refills your weekly limit now. This can't be undone.")
+        XCTAssertEqual(status.credits(now: now).first?.windowTitle, "Weekly")
+    }
+
+    /// The grants a Max account was offered in November 2026: the monthly full resets clear Weekly and
+    /// `seven_day_overage_included`, whose `percent_used` matched the Fable row; the Fable launch resets
+    /// clear that window alone.
+    func testFableLaunchResetsAreFableOnlyAndFullResetsAreWeekly() throws {
+        let status = try XCTUnwrap(ClaudeResetGrantStatus.parse([
+            "eligible": true,
+            "grants": [
+                ["id": "full-reset-2611", "type": "weekly", "resets_left": 1, "ends_at": "2026-12-10T22:00:00Z",
+                 "clears": ["seven_day", "seven_day_overage_included"], "gives_back_weekly": false],
+                ["id": "launch-2610-fable", "type": "full", "resets_left": 1, "ends_at": "2026-12-01T00:00:00Z",
+                 "clears": ["seven_day_overage_included"], "gives_back_weekly": true]
+            ],
+            "next_grant_id": "launch-2610-fable"
+        ]))
+        let credits = status.credits(now: now)
+        XCTAssertEqual(credits.map(\.windowTitle), ["Weekly", "Fable"])
+        XCTAssertEqual(credits.map(\.group), ["Weekly", "Fable"])
+        XCTAssertEqual(status.confirmDetail(now: now), "Gives back the Fable use on your weekly limit now. This can't be undone.")
+        XCTAssertEqual(RateLimitResetsDetail.sections(credits: credits, now: now).map(\.title), ["Fable", "Weekly"])
+    }
+
+    func testMixedClearsKeepsItsStringTokens() throws {
+        let status = try XCTUnwrap(ClaudeResetGrantStatus.parse([
+            "eligible": true,
+            "grants": [[
+                "id": "g", "resets_left": 1, "ends_at": "2026-10-01T00:00:00Z",
+                "clears": ["five_hour", 7, NSNull()] as [Any]
+            ]],
+            "next_grant_id": "g"
+        ]))
+        XCTAssertEqual(status.credits(now: now).first?.windowTitle, "Session")
+    }
+
+    func testOnlyTheNextGrantsCreditsAreUsable() throws {
+        let status = try XCTUnwrap(ClaudeResetGrantStatus.parse([
+            "eligible": true,
+            "grants": [
+                ["id": "a", "resets_left": 1, "ends_at": "2026-10-01T00:00:00Z", "clears": ["seven_day"]],
+                ["id": "b", "resets_left": 2, "ends_at": "2026-10-05T00:00:00Z", "clears": ["seven_day_fable"]]
+            ],
+            "next_grant_id": "b"
+        ]))
+        let credits = status.credits(now: now)
+        XCTAssertEqual(credits.map(\.windowTitle), ["Weekly", "Fable", "Fable"])
+        XCTAssertEqual(credits.map(\.isClaimable), [false, true, true])
+        let entries = RateLimitResetsDetail.entries(from: credits, now: now)
+        XCTAssertEqual(entries.map(\.windowTitle), ["Weekly", "Fable", "Fable"])
+        XCTAssertEqual(entries.map(\.isClaimable), [false, true, true])
+    }
+
+    func testAnExpiredNextGrantIsNotClaimable() throws {
+        let status = try XCTUnwrap(ClaudeResetGrantStatus.parse([
+            "eligible": true,
+            "grants": [["id": "g", "resets_left": 1, "ends_at": "2026-01-01T00:00:00Z"]],
+            "next_grant_id": "g"
+        ]))
+        XCTAssertNil(status.claimableGrantID(now: now))
+        XCTAssertNil(status.confirmDetail(now: now))
+        XCTAssertEqual(status.credits(now: now), [])
+    }
+
+    func testAGrantCountTooLargeForTheRowDropsTheBlock() {
+        XCTAssertNil(ClaudeResetGrantStatus.parse(["eligible": true, "grants": [["id": "g", "resets_left": 1e18]]]))
+        XCTAssertNil(ClaudeResetGrantStatus.parse(["eligible": true, "grants": [["id": "g", "resets_left": 1_001]]]))
+        XCTAssertNotNil(ClaudeResetGrantStatus.parse(["eligible": true, "grants": [["id": "g", "resets_left": 1_000]]]))
+    }
+
     func testGrantWithoutDeadlineCountsWithNoExpiry() throws {
         let line = try resetsLine(#"{"cedar_ember":{"eligible":true,"grants":[{"id":"g","resets_left":1,"ends_at":null}]}}"#)
         let (count, expiries) = try XCTUnwrap(countAndExpiries(line))

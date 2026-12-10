@@ -52,6 +52,8 @@ final class CursorUsageEventsParserTests: XCTestCase {
 
     func testAnEmptyPageLeavesOutItsEventListButNotItsCount() throws {
         XCTAssertEqual(CursorUsageEvents.parsePage(Data(#"{"totalUsageEventsCount":0}"#.utf8))?.events, [])
+        XCTAssertEqual(CursorUsageEvents.parsePage(Data(#"{}"#.utf8))?.events, [])
+        XCTAssertEqual(CursorUsageEvents.parsePage(Data(#"{}"#.utf8))?.totalCount, 0)
         for body in [
             #"{"error":"unauthorized"}"#,
             #"{"usageEventsDisplay":[]}"#,

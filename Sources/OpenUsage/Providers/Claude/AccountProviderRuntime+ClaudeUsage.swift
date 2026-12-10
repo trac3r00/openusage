@@ -6,6 +6,7 @@ struct ClaudeAccountState {
     var forcedReadsPending = false
     var restoredPlan: String?
     var restoredResets: MetricLine?
+    var restoredResetCredits: [ResetCredit]?
 }
 
 extension AccountProviderRuntime {
@@ -27,7 +28,7 @@ extension AccountProviderRuntime {
         var lines = try ClaudeUsageMapper.mapUsageResponse(response)
         if forced {
             if session.resetGrants.isOlder(than: RefreshSetting.forcedResetGrantsMinimumAge, at: now()) {
-                await readClaudeResetGrants(session, accessToken: tokens.accessToken)
+                await readClaudeResetGrants(session, tokens: tokens)
             }
             try? await readClaudeProfile(session, tokens: tokens)
         } else if account.hub != nil, session.planRead.value == nil, session.planRead.isDue(at: now()) {
@@ -35,12 +36,28 @@ extension AccountProviderRuntime {
         }
         if let resets = claudeResetsLine(session) { lines.append(resets) }
         let plan = session.planRead.value
-        return ProviderUsage(plan: plan, lines: lines, lineTitles: ClaudeUsageMapper.lineTitles(plan: plan))
+        return ProviderUsage(
+            plan: plan, lines: lines, lineTitles: ClaudeUsageMapper.lineTitles(plan: plan),
+            resetCredits: claudeResetCredits(now: now())
+        )
     }
 
     func restoreClaude(_ snapshot: ProviderSnapshot) {
         claude.restoredPlan = snapshot.plan
         claude.restoredResets = snapshot.line(label: ClaudeResetGrantStatus.lineLabel)
+        claude.restoredResetCredits = snapshot.resetCredits
+    }
+
+    /// The live grants' resets, or until the first grants read the ones saved before launch. A saved
+    /// reset keeps its kind and windows but can't be used until a live read confirms it.
+    func claudeResetCredits(now: Date) -> [ResetCredit] {
+        if let check = claude.session?.resetGrants.check { return check.status?.credits(now: now) ?? [] }
+        return (claude.restoredResetCredits ?? []).compactMap { credit in
+            guard credit.expiresAt > now else { return nil }
+            var restored = credit
+            restored.isClaimable = false
+            return restored
+        }
     }
 
     func refreshHourlyReads(of snapshot: ProviderSnapshot) async -> ProviderSnapshot? {
@@ -53,20 +70,24 @@ extension AccountProviderRuntime {
               let tokens = try? await freshTokens(try await loadCredential(), grant: ClaudeLogin.refresh)
         else { return nil }
         if profileDue { try? await readClaudeProfile(session, tokens: tokens) }
-        if grantsDue { await readClaudeResetGrants(session, accessToken: tokens.accessToken) }
+        if grantsDue { await readClaudeResetGrants(session, tokens: tokens) }
         var updated = snapshot
         updated.plan = session.planRead.value
         let titles = ClaudeUsageMapper.lineTitles(plan: updated.plan)
         updated.lineTitles = titles.isEmpty ? nil : titles
         updated.lines.removeAll { $0.label == ClaudeResetGrantStatus.lineLabel }
         if let resets = claudeResetsLine(session) { updated.lines.append(resets) }
+        let credits = claudeResetCredits(now: now())
+        updated.resetCredits = credits.isEmpty ? nil : credits
         return updated == snapshot ? nil : updated
     }
 
     func readClaudeProfile(_ session: ClaudeSession, tokens: OAuthTokens) async throws {
         do {
             let client = ClaudeUsageClient(httpClient: http)
-            let response = try await session.send(at: now()) { try await client.fetchProfile(accessToken: tokens.accessToken) }
+            let response = try await authorizedRead(.oauth(tokens), grant: ClaudeLogin.refresh) { tokens in
+                try await session.send(at: now()) { try await client.fetchProfile(accessToken: tokens.accessToken) }
+            }.response
             if ProviderError.isAuthFailure(response) { throw ProviderError.signInExpired(.claude) }
             let profile = try ClaudeUsageClient.decodeProfile(response)
             if tokens.extras[OAuthTokens.identityKey] == nil {

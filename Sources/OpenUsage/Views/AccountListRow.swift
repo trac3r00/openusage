@@ -4,6 +4,8 @@ struct AccountListRow<Grip: View>: View {
     let provider: Provider
     @ViewBuilder var grip: Grip
     var onOpen: () -> Void = {}
+    /// The account's sign-in expired; its page offers Sign In Again.
+    var needsSignIn = false
 
     var body: some View {
         HStack(spacing: 10) {
@@ -19,6 +21,12 @@ struct AccountListRow<Grip: View>: View {
                         .foregroundStyle(.secondary)
                 }
                 Spacer(minLength: 0)
+                if needsSignIn {
+                    Image(systemName: AccountStatus.signInExpiredSymbol)
+                        .font(.system(size: 12, weight: .semibold))
+                        .foregroundStyle(Theme.notice)
+                        .accessibilityLabel("Sign-in expired")
+                }
             }
             .lineLimit(1)
             .frame(maxWidth: .infinity, minHeight: 22, alignment: .leading)
