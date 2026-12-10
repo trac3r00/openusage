@@ -57,10 +57,14 @@ extension AccountProviderRuntime {
                 session.resetGrants.askedAt = now
             }
             let grants = status?.availableGrants(now: now) ?? []
-            AppLog.notice(
-                tag,
-                "\(account.cardID) reset grants read: \(grants.count) grants, \(grants.reduce(0) { $0 + $1.resetsLeft }) resets left, \(grants.count(where: \.usableNow)) usable now"
-            )
+            if let status, !status.eligible {
+                AppLog.notice(tag, "\(account.cardID) reset grants read: account not eligible")
+            } else {
+                AppLog.notice(
+                    tag,
+                    "\(account.cardID) reset grants read: \(grants.count) grants, \(grants.reduce(0) { $0 + $1.resetsLeft }) resets left, \(grants.count(where: \.usableNow)) usable now"
+                )
+            }
         } catch {
             guard !Task.isCancelled, session.resetGrants.claimEpoch == epoch else { throw error }
             let offlineBeforeAnswer = !answered && ResetClaimFailure(error) == .connection
@@ -80,22 +84,45 @@ extension AccountProviderRuntime {
         let cardID = account.cardID
         let credential = try await loadCredential()
         let session = claude.session ?? claudeSession(for: credential)
-        let tokens = try await freshTokens(credential, grant: ClaudeLogin.refresh)
-        // A reset listed from the saved answer is checked against a fresh one before anything is spent.
-        if session.resetGrants.check == nil { try await readClaudeResetGrants(session, accessToken: tokens.accessToken) }
+        var tokens = try await freshTokens(credential, grant: ClaudeLogin.refresh)
+        let client = ClaudeUsageClient(http: http)
+        if session.resetGrants.check == nil {
+            let refreshed = try await authorizedRead(.oauth(tokens), grant: ClaudeLogin.refresh) { current in
+                try await session.send(at: now()) { try await client.fetchResetGrants(accessToken: current.accessToken) }
+            }
+            tokens = refreshed.tokens
+            let status = try ClaudeUsageMapper.mapResetGrantStatus(refreshed.response)
+            session.resetGrants.check = ClaudeResetGrantsCheck(status: status)
+            session.resetGrants.askedAt = now()
+        }
         guard let status = session.resetGrants.check?.status, let chosen = status.claimableGrant(grantID) else {
             AppLog.warn(tag, "\(cardID) reset claim: the chosen grant has no reset left in the last reset-grants check")
             return .noCredit
         }
-        // A claim whose answer never arrived may have landed. Retrying it under its original request id
-        // lets Anthropic answer `already_used` instead of spending another reset from the same grant.
         let requestID = session.resetGrants.unsettledClaims[grantID] ?? redeemRequestID
         guard Self.matches(grantID, Self.grantIDPattern), Self.matches(requestID, Self.requestIDPattern) else {
             AppLog.error(tag, "\(cardID) reset claim: refusing a malformed grant id or request id")
             return .failed(.refused)
         }
 
-        if session.organizationUUID == nil { try await readClaudeProfile(session, tokens: tokens) }
+        if session.organizationUUID == nil {
+            do {
+                let profileRead = try await authorizedRead(.oauth(tokens), grant: ClaudeLogin.refresh) { current in
+                    try await session.send(at: now()) { try await client.fetchProfile(accessToken: current.accessToken) }
+                }
+                tokens = profileRead.tokens
+                if ProviderError.isAuthFailure(profileRead.response) { throw ProviderError.signInExpired(.claude) }
+                let profile = try ClaudeUsageClient.decodeProfile(profileRead.response)
+                if let uuid = profile.organization?.uuid, UUID(uuidString: uuid) != nil { session.organizationUUID = uuid }
+                session.planRead.record(ClaudeUsageMapper.formatLivePlan(profile: profile), at: now())
+            } catch {
+                if let cachedOrg = Self.organizationUUID(fromIdentity: tokens.extras[OAuthTokens.identityKey]) {
+                    session.organizationUUID = cachedOrg
+                } else {
+                    throw error
+                }
+            }
+        }
         guard let organizationUUID = session.organizationUUID else { throw ProviderError.invalidResponse }
 
         let response: HTTPResponse
@@ -132,8 +159,16 @@ extension AccountProviderRuntime {
         return outcome
     }
 
-    private static let grantIDPattern = "^[a-z0-9_-]{1,40}$"
-    private static let requestIDPattern = "^[A-Za-z0-9_-]{1,64}$"
+    private static let grantIDPattern = "^[A-Za-z0-9_.:-]{1,128}$"
+    private static let requestIDPattern = "^[A-Za-z0-9_.:-]{1,128}$"
+
+    static func organizationUUID(fromIdentity identity: String?) -> String? {
+        guard let identity else { return nil }
+        let parts = identity.split(separator: "/")
+        guard parts.count == 2 else { return nil }
+        let candidate = String(parts[1])
+        return UUID(uuidString: candidate) != nil ? candidate : nil
+    }
 
     private static func matches(_ value: String, _ pattern: String) -> Bool {
         value.range(of: pattern, options: .regularExpression) != nil

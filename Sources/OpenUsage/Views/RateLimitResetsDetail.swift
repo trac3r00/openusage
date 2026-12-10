@@ -62,7 +62,7 @@ struct RateLimitResetsDetail: View {
         .onChange(of: items) { _, newValue in
             itemsVersion += 1
             claimed = [:]
-            // A refresh that takes away the row being confirmed takes its confirmation with it.
+            nothingToReset = []
             let listed = Self.content(count: data.resetCreditCount, expiries: data.expiriesAt, items: newValue).entries
             if let confirming, !listed.contains(where: { $0.key == confirming }) { cancelConfirm() }
         }
@@ -319,7 +319,12 @@ struct RateLimitResetsDetail: View {
     }
 
     private func runClaim(_ entry: Entry) {
-        guard let service, let item = entry.item, let requestID = requestIDs[item.claim] else { return }
+        guard let service, let item = entry.item else { return }
+        let requestID = requestIDs[item.claim] ?? {
+            let minted = UUID().uuidString
+            requestIDs[item.claim] = minted
+            return minted
+        }()
         withAnimation(Self.flowAnimation) {
             confirming = nil
             claiming = entry.key

@@ -101,7 +101,7 @@ struct ClaudeUsageClient: Sendable {
     }
 
     /// Tracks Claude Code: Anthropic's grants check rejects old versions (`ineligible_reason: cli_version`).
-    static let claudeCodeVersion = "2.1.294"
+    static let claudeCodeVersion = "2.1.336"
 
     func fetchProfile(accessToken: String) async throws -> HTTPResponse {
         do {

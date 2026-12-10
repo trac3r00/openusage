@@ -63,7 +63,7 @@ final class ClaudeResetClaimTests: XCTestCase {
         XCTAssertEqual(request.headers["Authorization"], "Bearer token-a")
         XCTAssertEqual(request.headers["anthropic-beta"], "oauth-2025-04-20")
         XCTAssertEqual(request.headers["Content-Type"], "application/json")
-        XCTAssertEqual(request.headers["User-Agent"], "claude-cli/2.1.294 (external, cli)")
+        XCTAssertEqual(request.headers["User-Agent"], "claude-cli/\(ClaudeUsageClient.claudeCodeVersion) (external, cli)")
         XCTAssertEqual(request.jsonBody as? [String: String], [
             "program": "cedar_ember", "grant_id": Self.grantID, "request_id": Self.requestID
         ])
