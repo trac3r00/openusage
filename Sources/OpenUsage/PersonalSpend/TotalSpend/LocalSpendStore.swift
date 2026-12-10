@@ -21,6 +21,7 @@ final class LocalSpendStore {
     @ObservationIgnored private var pendingKinds: Set<ProviderKind>?
     @ObservationIgnored private var localAccountsProvider: () -> [HostSyncedAccount] = { [] }
     @ObservationIgnored private var localSnapshotsProvider: () -> [ProviderSnapshot] = { [] }
+    @ObservationIgnored private var localSettingsProvider: () -> HostSyncedSettings? = { nil }
     @ObservationIgnored private var didScheduleLaunchRetry = false
     @ObservationIgnored private let scanner = LocalSpendScanner()
     @ObservationIgnored private let defaults: UserDefaults
@@ -47,10 +48,12 @@ final class LocalSpendStore {
 
     func bindHostData(
         accounts: @escaping () -> [HostSyncedAccount],
-        snapshots: @escaping () -> [ProviderSnapshot]
+        snapshots: @escaping () -> [ProviderSnapshot],
+        settings: @escaping () -> HostSyncedSettings? = { nil }
     ) {
         localAccountsProvider = accounts
         localSnapshotsProvider = snapshots
+        localSettingsProvider = settings
         publishCurrentHostPayload()
     }
 
@@ -186,7 +189,9 @@ final class LocalSpendStore {
             generatedAt: now,
             providerScans: localScans,
             accounts: localAccountsProvider(),
-            snapshots: localSnapshotsProvider()
+            snapshots: localSnapshotsProvider(),
+            deletedAccounts: MultiHostSyncSettings.tombstones(in: defaults),
+            settings: localSettingsProvider()
         )
     }
 

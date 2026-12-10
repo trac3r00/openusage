@@ -108,6 +108,20 @@ final class LayoutStore {
         }
     }
 
+    func applySyncedSettings(
+        menuBarLimit: MenuBarLimit,
+        menuBarPriorityOnly: Bool,
+        unifiedProviderKinds: Set<ProviderKind>
+    ) {
+        var next = state
+        next.menuBarLimit = menuBarLimit
+        next.menuBarPriorityOnly = menuBarPriorityOnly
+        next.unifiedProviderKinds = unifiedProviderKinds.filter(ProviderKind.unifiable.contains)
+        guard next != state else { return }
+        state = next
+        persistence.save(next)
+    }
+
     var canUndo: Bool { !undoSnapshots.isEmpty }
 
     /// One undo step, published and saved once, and only when `change` changes the layout.

@@ -18,6 +18,8 @@ struct Provider: Identifiable, Hashable {
     var domain: String? = nil
     /// The host of the CLIProxyAPI hub an account is mirrored from.
     var hubHost: String? = nil
+    /// The peer Mac this account's latest reading is synced from over local/Tailscale sync.
+    var peerHost: String? = nil
     var antigravityProfileID: UUID?
     var needsAntigravitySignIn: Bool { kind == .antigravity && antigravityProfileID == nil }
     /// A short, distinct mark for each account when the provider has more than one.

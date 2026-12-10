@@ -75,11 +75,18 @@ struct SettingsScreen: View {
                 SettingsNote(errorMessage)
             }
         }
-        .onChange(of: defaultTab) { _, newValue in popover.dashboardTab = newValue }
+        .onChange(of: defaultTab) { _, newValue in
+            popover.dashboardTab = newValue
+            container.markSettingsUpdated()
+        }
         Section("Appearance") {
             picker("Theme", selection: $appearance, options: AppearanceSetting.allCases.map { ($0, $0.label) })
-                .onChange(of: appearance) { AppearanceSetting.applyCurrent() }
+                .onChange(of: appearance) {
+                    AppearanceSetting.applyCurrent()
+                    container.markSettingsUpdated()
+                }
             picker("Time Format", selection: $timeFormat, options: TimeFormatSetting.allCases.map { ($0, $0.label) })
+                .onChange(of: timeFormat) { container.markSettingsUpdated() }
         }
         updatesSection
     }
@@ -106,20 +113,28 @@ struct SettingsScreen: View {
         @Bindable var layout = layout
         Section("Usage") {
             picker("Show Usage As", selection: $dataStore.meterStyle, options: WidgetDisplayMode.allCases.map { ($0, $0.label) })
+                .onChange(of: dataStore.meterStyle) { container.markSettingsUpdated() }
             picker("Reset Times", selection: $dataStore.resetDisplayMode, options: ResetDisplayMode.allCases.map { ($0, $0.label) })
+                .onChange(of: dataStore.resetDisplayMode) { container.markSettingsUpdated() }
             Toggle(isOn: $dataStore.showsPaceMarks) {
                 titled("Pace Marks", info: "Where usage would be at an even pace")
             }
+            .onChange(of: dataStore.showsPaceMarks) { container.markSettingsUpdated() }
         }
         Section("Menu Bar") {
             picker("Max Accounts Shown", selection: $layout.menuBarLimit, options: MenuBarLimit.allCases.map { ($0, $0.label) })
+                .onChange(of: layout.menuBarLimit) { container.markSettingsUpdated() }
             Toggle("Show Priority Only", isOn: $layout.menuBarPriorityOnly)
+                .onChange(of: layout.menuBarPriorityOnly) { container.markSettingsUpdated() }
         }
         Section {
             ForEach(ProviderKind.unifiable, id: \.self) { kind in
                 Toggle(isOn: Binding(
                     get: { layout.unifiesAccounts(of: kind) },
-                    set: { unifies in withAnimation(Motion.spring) { _ = layout.setUnifiesAccounts(unifies, of: kind) } }
+                    set: { unifies in
+                        withAnimation(Motion.spring) { _ = layout.setUnifiesAccounts(unifies, of: kind) }
+                        container.markSettingsUpdated()
+                    }
                 )) {
                     HStack(spacing: 8) {
                         ProviderIcon(id: kind.rawValue, side: 16, inset: 0.04)
@@ -132,6 +147,7 @@ struct SettingsScreen: View {
         }
         Section("Total Spend") {
             Toggle("Show Total Spend", isOn: $totalSpendEnabled)
+                .onChange(of: totalSpendEnabled) { container.markSettingsUpdated() }
             Toggle("Multi-Host Sync", isOn: $multiHostSyncEnabled)
                 .onChange(of: multiHostSyncEnabled) { container.localSpend.reconfigureSync() }
             if multiHostSyncEnabled {

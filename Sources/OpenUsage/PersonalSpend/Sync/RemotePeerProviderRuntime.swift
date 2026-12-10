@@ -10,6 +10,8 @@ struct SyncedRemoteAccount: Equatable, Sendable {
 struct MultiHostRemoteMergeResult: Equatable, Sendable {
     var fresherLocalSnapshots: [String: ProviderSnapshot]
     var remoteOnlyAccounts: [SyncedRemoteAccount]
+    var tombstonedMatchKeys: Set<String>
+    var newestPeerSettings: HostSyncedSettings?
 }
 
 extension MultiHostSyncMerger {
@@ -17,6 +19,8 @@ extension MultiHostSyncMerger {
         localHostID: String,
         localAccounts: [HostSyncedAccount],
         localSnapshots: [String: ProviderSnapshot],
+        localTombstones: [HostAccountTombstone] = [],
+        localSettingsUpdatedAt: Date = .distantPast,
         peerPayloads: [HostSpendPayload]
     ) -> MultiHostRemoteMergeResult {
         var dedupedPeers: [String: HostSpendPayload] = [:]
@@ -31,8 +35,22 @@ extension MultiHostSyncMerger {
             dedupedPeers[payload.hostID] = payload
         }
 
+        var tombstonesByKey = Dictionary(localTombstones.map { ($0.matchKey, $0.deletedAt) }, uniquingKeysWith: max)
+        var newestSettings: HostSyncedSettings?
+        for peer in dedupedPeers.values {
+            for t in peer.deletedAccounts ?? [] where !t.matchKey.isEmpty {
+                tombstonesByKey[t.matchKey] = max(tombstonesByKey[t.matchKey] ?? .distantPast, t.deletedAt)
+            }
+            if let s = peer.settings, s.updatedAt > localSettingsUpdatedAt {
+                if newestSettings == nil || s.updatedAt > newestSettings!.updatedAt {
+                    newestSettings = s
+                }
+            }
+        }
+        let tombstonedKeys = Set(tombstonesByKey.keys)
+
         let localByMatchKey = Dictionary(
-            localAccounts.map { ($0.matchKey, $0.cardID) },
+            localAccounts.filter { !tombstonedKeys.contains($0.matchKey) }.map { ($0.matchKey, $0.cardID) },
             uniquingKeysWith: { first, _ in first }
         )
 
@@ -46,8 +64,9 @@ extension MultiHostSyncMerger {
                 uniquingKeysWith: { _, latest in latest }
             )
             for account in peer.accounts ?? [] {
-                guard var snapshot = snapshotsByID[account.cardID] else { continue }
                 let key = account.matchKey
+                guard !tombstonedKeys.contains(key) else { continue }
+                guard var snapshot = snapshotsByID[account.cardID] else { continue }
                 if let localID = localByMatchKey[key] {
                     let currentBest = fresherLocalSnapshots[localID] ?? localSnapshots[localID]
                     if currentBest == nil || snapshot.refreshedAt > currentBest!.refreshedAt {
@@ -76,7 +95,9 @@ extension MultiHostSyncMerger {
         let remoteOnly = remoteOrder.compactMap { remoteByMatchKey[$0] }
         return MultiHostRemoteMergeResult(
             fresherLocalSnapshots: fresherLocalSnapshots,
-            remoteOnlyAccounts: remoteOnly
+            remoteOnlyAccounts: remoteOnly,
+            tombstonedMatchKeys: tombstonedKeys,
+            newestPeerSettings: newestSettings
         )
     }
 }
@@ -91,7 +112,7 @@ final class RemotePeerProviderRuntime: ProviderRuntime {
             id: synced.syncedCardID,
             kind: synced.account.kind,
             accountLabel: synced.account.label.isEmpty ? nil : synced.account.label,
-            hubHost: synced.hostName
+            peerHost: synced.hostName
         )
         self.latestSnapshot = synced.snapshot
     }

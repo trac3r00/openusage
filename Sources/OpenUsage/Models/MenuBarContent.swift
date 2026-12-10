@@ -46,6 +46,7 @@ enum MenuBarContentBuilder {
         accounts: [DashboardAccount], selected: Set<String>, limit: MenuBarLimit = .all,
         include: (DashboardLine) -> Bool = { _ in true }
     ) -> [MenuBarContent.Item] {
+        if limit == .iconOnly { return [] }
         var items: [MenuBarContent.Item] = []
         var shown = 0
         for account in accounts {

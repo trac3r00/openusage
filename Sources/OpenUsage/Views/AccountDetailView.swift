@@ -18,6 +18,22 @@ struct AccountDetailView: View {
                 if let host = provider.hubHost {
                     metricsCard
                     infoRow(icon: CLIProxyHub.markID, String(localized: "Managed by \(host)"))
+                } else if let peerHost = provider.peerHost {
+                    metricsCard
+                    infoRow(icon: provider.icon, String(localized: "Synced from \(peerHost)"))
+                    VStack(spacing: 0) {
+                        RemovalRow(
+                            title: "Remove Account…",
+                            question: String(localized: "Remove \(provider.fullName)?"),
+                            confirmation: "Remove Account",
+                            message: "Removes this account from this Mac and synced peers.",
+                            remove: removeAccount
+                        )
+                    }
+                    .cardSurface()
+                    if let removalError {
+                        ErrorText(removalError)
+                    }
                 } else {
                     let problem = dataStore.problem(for: providerID)
                     if let problem {
@@ -148,9 +164,8 @@ struct AccountDetailView: View {
     }
 
     private func removeAccount() {
-        guard let account = container.accounts.account(cardID: providerID) else { return }
         do {
-            try container.accounts.remove(account.id)
+            try container.removeAccount(providerID: providerID)
             popover.customizeProviderID = nil
         } catch {
             removalError = error.localizedDescription

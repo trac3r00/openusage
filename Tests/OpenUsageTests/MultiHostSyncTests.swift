@@ -150,4 +150,57 @@ final class MultiHostSyncTests: XCTestCase {
         XCTAssertEqual(PiProviderMapping.cardID(forPiProvider: "cpa", model: "gpt-6-astra"), "codex")
         XCTAssertEqual(PiProviderMapping.cardID(forPiProvider: "cpa", model: "gemini-4-argon"), "antigravity")
     }
+
+    func testMergeProvidersAppliesTombstonesAndNewerSettings() {
+        let oldKey = HostSyncedAccount.makeMatchKey(kind: .opencodeGo, label: "OpenCode Account")
+        let peerSettings = HostSyncedSettings(
+            updatedAt: Self.now,
+            appearance: AppearanceSetting.dark.rawValue,
+            timeFormat: TimeFormatSetting.twentyFourHour.rawValue,
+            defaultDashboardTab: DashboardTab.allUsage.rawValue,
+            meterStyle: WidgetDisplayMode.used.rawValue,
+            resetDisplayMode: ResetDisplayMode.relative.rawValue,
+            showsPaceMarks: true,
+            menuBarLimit: MenuBarLimit.iconOnly.rawValue,
+            menuBarPriorityOnly: false,
+            unifiedProviderKinds: ["claude"],
+            totalSpendEnabled: true,
+            totalSpendPeriod: TotalSpendPeriod.last30.rawValue,
+            totalSpendMetric: TotalSpendMetric.cost.rawValue,
+            criticalAlert: true,
+            warningAlert: false,
+            burningFastAlert: false,
+            useItOrLoseIt: true,
+            hideUsageWhileScreenSharing: true
+        )
+        let snap = ProviderSnapshot(
+            providerID: "opencode@1",
+            displayName: "OpenCode",
+            lines: [],
+            refreshedAt: Self.now
+        )
+        let peerPayload = HostSpendPayload(
+            hostID: "bob-mini-id",
+            hostName: "bob-mini",
+            generatedAt: Self.now,
+            scans: [:],
+            accounts: [HostSyncedAccount(cardID: "opencode@1", kind: .opencodeGo, label: "OpenCode Account")],
+            snapshots: [snap],
+            deletedAccounts: [HostAccountTombstone(matchKey: oldKey, deletedAt: Self.now)],
+            settings: peerSettings
+        )
+
+        let merged = MultiHostSyncMerger.mergeProviders(
+            localHostID: "cms-mbp-id",
+            localAccounts: [],
+            localSnapshots: [:],
+            localTombstones: [],
+            localSettingsUpdatedAt: Self.now.addingTimeInterval(-60),
+            peerPayloads: [peerPayload]
+        )
+
+        XCTAssertTrue(merged.remoteOnlyAccounts.isEmpty, "tombstoned account must not appear")
+        XCTAssertTrue(merged.tombstonedMatchKeys.contains(oldKey))
+        XCTAssertEqual(merged.newestPeerSettings?.menuBarLimit, MenuBarLimit.iconOnly.rawValue)
+    }
 }

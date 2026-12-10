@@ -78,11 +78,41 @@ final class AppContainer {
                 guard let self else { return [] }
                 let localIDs = Set(self.accounts.accounts.map(\.cardID))
                 return localIDs.compactMap { self.dataStore.snapshots[$0] }
+            },
+            settings: { [weak self] in
+                guard let self else { return nil }
+                return MultiHostSyncSettings.captureSettings(
+                    defaults: self.defaults,
+                    menuBarLimit: self.layout.menuBarLimit,
+                    menuBarPriorityOnly: self.layout.menuBarPriorityOnly,
+                    unifiedProviderKinds: self.layout.state.unifiedProviderKinds
+                )
             }
         )
         localSpend.onPeersUpdated = { [weak self] payloads in
             self?.applySyncedPeers(payloads)
         }
+    }
+
+    func removeAccount(providerID: String) throws {
+        if let account = accounts.account(cardID: providerID) {
+            let key = HostSyncedAccount.makeMatchKey(kind: account.kind, label: account.label)
+            MultiHostSyncSettings.recordTombstone(matchKey: key, in: defaults)
+            try accounts.remove(account.id)
+            localSpend.publishCurrentHostPayload()
+            return
+        }
+        if let provider = layout.provider(id: providerID), provider.peerHost != nil {
+            let key = HostSyncedAccount.makeMatchKey(kind: provider.kind, label: provider.accountLabel ?? "")
+            MultiHostSyncSettings.recordTombstone(matchKey: key, in: defaults)
+            rebuildProviders(peerPayloads: localSpend.peerPayloads)
+            localSpend.publishCurrentHostPayload()
+        }
+    }
+
+    func markSettingsUpdated() {
+        MultiHostSyncSettings.setSettingsUpdatedAt(Date(), in: defaults)
+        localSpend.publishCurrentHostPayload()
     }
 
     deinit {
@@ -211,7 +241,51 @@ final class AppContainer {
     }
 
     private func applySyncedPeers(_ payloads: [HostSpendPayload]) {
+        let incomingTombstones = payloads.flatMap { $0.deletedAccounts ?? [] }
+        if !incomingTombstones.isEmpty {
+            let mergedTombstones = MultiHostSyncSettings.mergeTombstones(incomingTombstones, in: defaults)
+            let deletedKeys = Set(mergedTombstones.map(\.matchKey))
+            let toRemove = accounts.accounts.filter {
+                deletedKeys.contains(HostSyncedAccount.makeMatchKey(kind: $0.kind, label: $0.label))
+            }
+            for account in toRemove {
+                try? accounts.remove(account.id)
+            }
+        }
         rebuildProviders(peerPayloads: payloads)
+    }
+
+    private func applySyncedSettings(_ settings: HostSyncedSettings) {
+        defaults.set(settings.appearance, forKey: AppearanceSetting.key)
+        AppearanceSetting.applyCurrent()
+        defaults.set(settings.timeFormat, forKey: TimeFormatSetting.key)
+        defaults.set(settings.defaultDashboardTab, forKey: DashboardTab.defaultKey)
+        if let tab = DashboardTab(rawValue: settings.defaultDashboardTab) {
+            popover.dashboardTab = tab
+        }
+        if let style = WidgetDisplayMode(rawValue: settings.meterStyle) {
+            dataStore.meterStyle = style
+        }
+        if let resetMode = ResetDisplayMode(rawValue: settings.resetDisplayMode) {
+            dataStore.resetDisplayMode = resetMode
+        }
+        dataStore.showsPaceMarks = settings.showsPaceMarks
+        let limit = MenuBarLimit(rawValue: settings.menuBarLimit) ?? .iconOnly
+        let unified = Set(settings.unifiedProviderKinds.compactMap(ProviderKind.init(rawValue:)))
+        layout.applySyncedSettings(
+            menuBarLimit: limit,
+            menuBarPriorityOnly: settings.menuBarPriorityOnly,
+            unifiedProviderKinds: unified
+        )
+        defaults.set(settings.totalSpendEnabled, forKey: TotalSpendSetting.enabledKey)
+        defaults.set(settings.totalSpendPeriod, forKey: TotalSpendSetting.periodKey)
+        defaults.set(settings.totalSpendMetric, forKey: TotalSpendSetting.metricKey)
+        defaults.set(settings.criticalAlert, forKey: PaceMilestone.critical.settingKey)
+        defaults.set(settings.warningAlert, forKey: PaceMilestone.warning.settingKey)
+        defaults.set(settings.burningFastAlert, forKey: PaceMilestone.burningFast.settingKey)
+        defaults.set(settings.useItOrLoseIt, forKey: PaceMilestone.useItOrLoseIt.settingKey)
+        hideFromScreenShare.isEnabled = settings.hideUsageWhileScreenSharing
+        MultiHostSyncSettings.setSettingsUpdatedAt(settings.updatedAt, in: defaults)
     }
 
     private func rebuildProviders(peerPayloads: [HostSpendPayload]) {
@@ -222,8 +296,13 @@ final class AppContainer {
             localHostID: localSpend.hostID,
             localAccounts: localAccounts,
             localSnapshots: dataStore.snapshots,
+            localTombstones: MultiHostSyncSettings.tombstones(in: defaults),
+            localSettingsUpdatedAt: MultiHostSyncSettings.settingsUpdatedAt(in: defaults),
             peerPayloads: peerPayloads
         )
+        if let newestSettings = merged.newestPeerSettings {
+            applySyncedSettings(newestSettings)
+        }
 
         var remoteRuntimes: [RemotePeerProviderRuntime] = []
         for synced in merged.remoteOnlyAccounts {
