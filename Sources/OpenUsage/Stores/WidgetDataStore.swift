@@ -148,7 +148,7 @@ final class WidgetDataStore {
 
     @discardableResult
     func refresh(providerID: String, force: Bool = false, rereadHourly: Bool = false) async -> RefreshOutcome {
-        if !force, providersByID[providerID]?.provider.kind.refreshesAutomatically == false { return .skipped }
+        if !force, providersByID[providerID]?.provider.refreshesAutomatically == false { return .skipped }
         if !force, let shown = snapshots[providerID],
            (0..<RefreshSetting.interval).contains(now().timeIntervalSince(shown.refreshedAt)) {
             AppLog.debug(.refresh, "cache hit \(providerID)")
@@ -176,7 +176,7 @@ final class WidgetDataStore {
         guard let provider = providersByID[providerID] else { return .skipped }
         let start = ProcessInfo.processInfo.systemUptime
         let work = Task { [providerRefreshTimeout, offlineRetryDelays] in
-            var retries = provider.provider.kind.refreshesAutomatically ? offlineRetryDelays[...] : []
+            var retries = provider.provider.refreshesAutomatically ? offlineRetryDelays[...] : []
             while true {
                 if rereadHourly { provider.forgetHourlyReads() }
                 let result = await ProviderRefreshDeadline.run(timeout: providerRefreshTimeout) { () -> Result<ProviderSnapshot, RefreshFailure> in
@@ -256,7 +256,7 @@ final class WidgetDataStore {
         let backoff = RefreshBackoff.after(failure, previous: backoffs[providerID], now: now())
         backoffs[providerID] = backoff
         let wait = Int(backoff.retryAt.timeIntervalSince(now()))
-        let retry = providersByID[providerID]?.provider.kind.refreshesAutomatically == true ? " Next try in \(wait)s." : ""
+        let retry = providersByID[providerID]?.provider.refreshesAutomatically == true ? " Next try in \(wait)s." : ""
         AppLog.warn(.refresh, "\(providerID) failed: \(failure.logMessage)\(retry)")
         return .failed
     }
@@ -347,7 +347,7 @@ final class WidgetDataStore {
 
     func families(in groups: [ProviderMetrics], keeping selected: Set<String> = []) -> [DashboardFamily] {
         DashboardFamily.make(groups: groups, keeping: selected, isWaiting: { provider in
-            snapshots[provider.id] == nil && (provider.kind.refreshesAutomatically || inFlight[provider.id] != nil)
+            snapshots[provider.id] == nil && (provider.refreshesAutomatically || inFlight[provider.id] != nil)
                 && problem(for: provider.id) == nil
         }) {
             DashboardLine(descriptor: $0, data: data(for: $0))

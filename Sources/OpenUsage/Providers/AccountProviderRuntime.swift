@@ -127,8 +127,7 @@ final class AccountProviderRuntime: ProviderRuntime {
     }
 
     func loadCredential() async throws -> AccountCredential {
-        if account.kind == .antigravity {
-            guard let profile = account.antigravityProfile else { throw refusedCredential }
+        if account.kind == .antigravity, let profile = account.antigravityProfile {
             return .antigravity(profile)
         }
         if let unsavedRenewal {
@@ -313,9 +312,36 @@ final class AccountProviderRuntime: ProviderRuntime {
     }
 
     private func refreshAntigravity(_ credential: AccountCredential) async throws -> ProviderUsage {
-        guard case .antigravity(let profile) = credential else { throw refusedCredential }
-        try Task.checkCancellation()
-        return try await AntigravityUsageMapper.map(antigravityUsage(profile.id))
+        if case .antigravity(let profile) = credential {
+            try Task.checkCancellation()
+            return try await AntigravityUsageMapper.map(antigravityUsage(profile.id))
+        }
+        let tokens = try await freshTokens(credential, grant: AntigravityUsageClient.refreshOAuth)
+        do {
+            return try await antigravityHTTPUsage(token: tokens.accessToken)
+        } catch is AntigravityUsageClient.TokenRefused {
+            AppLog.debug(.auth, "\(account.cardID) usage read unauthorized; renewing the sign-in once")
+            let renewed = try await renewedTokens(tokens, grant: AntigravityUsageClient.refreshOAuth)
+            do {
+                return try await antigravityHTTPUsage(token: renewed.accessToken)
+            } catch is AntigravityUsageClient.TokenRefused {
+                throw ProviderError.signInExpired(.antigravity)
+            }
+        }
+    }
+
+    private func antigravityHTTPUsage(token: String) async throws -> ProviderUsage {
+        let client = AntigravityUsageClient(http: http)
+        if planBodyRead.isDue(at: now()), let codeAssist = try? await client.loadCodeAssist(token: token) {
+            planBodyRead.record(codeAssist, at: now())
+        }
+        let codeAssist = planBodyRead.value
+        let bodies = try await client.quotaSummary(
+            token: token,
+            project: codeAssist.flatMap(AntigravityUsageMapper.parseProject)
+        )
+        guard let lines = AntigravityUsageMapper.parseQuotaSummaries(bodies) else { throw ProviderError.invalidResponse }
+        return ProviderUsage(plan: codeAssist.flatMap(AntigravityUsageMapper.parseLoadCodeAssistPlan), lines: lines)
     }
 
     private func refreshMuse(_ credential: AccountCredential) async throws -> ProviderUsage {

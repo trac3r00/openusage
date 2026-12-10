@@ -144,6 +144,7 @@ struct HubLogin: Equatable, Sendable {
     var kind: ProviderKind? {
         guard isOAuth else { return nil }
         return switch provider {
+        case "antigravity": .antigravity
         case "claude": .claude
         case "codex": .codex
         case "devin": .devin

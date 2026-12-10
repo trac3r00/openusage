@@ -73,11 +73,7 @@ final class AccountStore {
                 let entryData = try JSONSerialization.data(withJSONObject: entry, options: .fragmentsAllowed)
                 var account = try JSONDecoder().decode(Account.self, from: entryData)
                 if account.kind != .antigravity { account.antigravityProfile = nil }
-                if account.kind == .antigravity, account.hub != nil {
-                    hiddenEntries.append(entry)
-                } else {
-                    accounts.append(account)
-                }
+                accounts.append(account)
             } catch {
                 AppLog.error(LogTag.auth("accounts"), "cannot read stored account entry \(index), keeping it unchanged: \(error)")
                 hiddenEntries.append(entry)

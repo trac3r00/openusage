@@ -21,7 +21,8 @@ struct Provider: Identifiable, Hashable {
     /// The peer Mac this account's latest reading is synced from over local/Tailscale sync.
     var peerHost: String? = nil
     var antigravityProfileID: UUID?
-    var needsAntigravitySignIn: Bool { kind == .antigravity && antigravityProfileID == nil }
+    var needsAntigravitySignIn: Bool { kind == .antigravity && antigravityProfileID == nil && hubHost == nil && peerHost == nil }
+    var refreshesAutomatically: Bool { kind.refreshesAutomatically || hubHost != nil || antigravityProfileID == nil }
     /// A short, distinct mark for each account when the provider has more than one.
     var badge: String? = nil
 
